@@ -16,6 +16,8 @@ class Job {
     required this.description,
     this.clientId,
     this.technicianId,
+    this.amcId,
+    this.amcPlantName,
     this.technicians = const [],
     this.images = const [],
     this.reports = const [],
@@ -37,9 +39,20 @@ class Job {
   final String description;
   final int? clientId;
   final int? technicianId;
+  final String? amcId; // json: amc_id
+  final String? amcPlantName; // json: amc_plant_name
   final List<JobTechnician> technicians;
   final List<JobImage> images;
   final List<JobReport> reports;
+
+  /// Client name with the AMC plant appended, e.g. "Acme (Plant: Pune)".
+  String get clientDisplayName {
+    final client = clientName.trim();
+    final plant = (amcPlantName ?? '').trim();
+    if (plant.isEmpty) return client;
+    if (client.isEmpty) return 'Plant: $plant';
+    return '$client (Plant: $plant)';
+  }
 
   String get technicianDisplayName {
     final names = technicians
@@ -72,6 +85,10 @@ class Job {
       description: s(json['description']),
       clientId: (json['client_id'] as num?)?.toInt(),
       technicianId: (json['technician_id'] as num?)?.toInt(),
+      amcId: s(json['amc_id']).trim().isEmpty ? null : s(json['amc_id']).trim(),
+      amcPlantName: s(json['amc_plant_name']).trim().isEmpty
+          ? null
+          : s(json['amc_plant_name']).trim(),
       technicians: l(json['technicians'])
           .whereType<Map>()
           .map(

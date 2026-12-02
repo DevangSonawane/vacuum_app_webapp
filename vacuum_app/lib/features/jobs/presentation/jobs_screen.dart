@@ -1213,7 +1213,7 @@ class _JobCardVertical extends StatelessWidget {
             const SizedBox(height: 10),
             _MetaRow(
               icon: Icons.groups_outlined,
-              text: job.clientName.isNotEmpty ? job.clientName : '—',
+              text: job.clientDisplayName.isNotEmpty ? job.clientDisplayName : '—',
             ),
             _MetaRow(
               icon: Icons.engineering_outlined,
@@ -1299,7 +1299,7 @@ class _JobCardHorizontal extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    job.clientName.isNotEmpty ? job.clientName : '—',
+                    job.clientDisplayName.isNotEmpty ? job.clientDisplayName : '—',
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
                     style: TextStyle(
@@ -2108,9 +2108,9 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
       spacing: 8,
       runSpacing: 8,
       children: [
-        if ((a.poNumber ?? '').trim().isNotEmpty)
+        if ((a.plantName ?? '').trim().isNotEmpty)
           chip(
-            'PO: ${a.poNumber}',
+            'Plant: ${a.plantName!.trim()}',
             bg: const Color(0xFFF5F3FF),
             fg: const Color(0xFF6D28D9),
           ),
@@ -2122,11 +2122,12 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
   }
 
   static String _amcLabel(AmcContract a) {
-    final po = (a.poNumber ?? '').trim().isEmpty ? '' : ' | PO: ${a.poNumber}';
-    final client = a.clientName.trim().isEmpty
-        ? ''
-        : ' — ${a.clientName.trim()}';
-    return '${a.id}$po — ${a.title}$client';
+    final plant = (a.plantName ?? '').trim();
+    final clientName = a.clientName.trim();
+    final client = clientName.isEmpty
+        ? (plant.isEmpty ? '' : ' — Plant: $plant')
+        : ' — $clientName${plant.isEmpty ? '' : ' (Plant: $plant)'}';
+    return '${a.id} — ${a.title}$client';
   }
 
   static String _shortDate(String v) => v.length >= 10 ? v.substring(0, 10) : v;

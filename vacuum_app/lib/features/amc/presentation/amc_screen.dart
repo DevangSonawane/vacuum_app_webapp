@@ -968,7 +968,7 @@ class _AmcExportDialogState extends State<_AmcExportDialog> {
 
       final tempDir = await getTemporaryDirectory();
       final parts = <String>[
-        'AMC_Report',
+        'AMC_Visit_Calendar',
         _yearController.text.trim(),
         if (_status.trim().isNotEmpty) _status.trim(),
       ].where((part) => part.isNotEmpty).toList(growable: false);
@@ -1023,7 +1023,7 @@ class _AmcExportDialogState extends State<_AmcExportDialog> {
     ];
 
     return AlertDialog(
-      title: const Text('Export AMC Report'),
+      title: const Text('Export AMC Visit Calendar'),
       content: SingleChildScrollView(
         child: SizedBox(
           width: 420,
@@ -1031,7 +1031,7 @@ class _AmcExportDialogState extends State<_AmcExportDialog> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                'Download an Excel report of AMC contracts with optional filters.',
+                'Download an Excel visit calendar: one row per scheduled visit, with technician, visit status and service report.',
                 style: TextStyle(color: Theme.of(context).hintColor),
               ),
               const SizedBox(height: 16),
@@ -1045,7 +1045,7 @@ class _AmcExportDialogState extends State<_AmcExportDialog> {
               ),
               const SizedBox(height: 12),
               AppDropdownField<String>(
-                label: 'Year (contract start year)',
+                label: 'Year (visit date year)',
                 value: _yearController.text.trim().isEmpty
                     ? null
                     : _yearController.text.trim(),
@@ -1203,7 +1203,7 @@ class _AmcCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final grad =
         _statusGrad[contract.status] ?? [AppColors.gray400, AppColors.gray500];
-    final po = (contract.poNumber ?? '').trim();
+    final plant = (contract.plantName ?? '').trim();
     return AppCard(
       hover: true,
       child: Column(
@@ -1251,10 +1251,10 @@ class _AmcCard extends StatelessWidget {
                         fontSize: 12,
                       ),
                     ),
-                    if (po.isNotEmpty) ...[
+                    if (plant.isNotEmpty) ...[
                       const SizedBox(height: 6),
                       _Pill(
-                        label: 'PO $po',
+                        label: 'Plant: $plant',
                         bg: const Color(0xFFF3E8FF),
                         fg: AppColors.purple500,
                       ),
@@ -1568,13 +1568,23 @@ class _InfoGrid extends StatelessWidget {
             item('Reminder', '${contract.renewalReminderDays} days'),
             const SizedBox(width: 10),
             item(
-              'PO Number',
-              (contract.poNumber ?? '').trim().isEmpty
+              'Client Plant',
+              (contract.plantName ?? '').trim().isEmpty
                   ? '—'
-                  : contract.poNumber!.trim(),
+                  : contract.plantName!.trim(),
             ),
           ],
         ),
+        if ((contract.createdByName ?? '').trim().isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              item('Created By', contract.createdByName!.trim()),
+              const SizedBox(width: 10),
+              const Expanded(child: SizedBox()),
+            ],
+          ),
+        ],
         if (contract.visitCount != null ||
             contract.breakdownVisitCount != null ||
             contract.pumpsCount != null ||
@@ -1718,6 +1728,7 @@ class _AmcFormSheet extends StatefulWidget {
 class _AmcFormSheetState extends State<_AmcFormSheet> {
   final _title = TextEditingController();
   final _poNumber = TextEditingController();
+  final _plantName = TextEditingController();
   final _value = TextEditingController();
   final _services = TextEditingController();
   final _visitCount = TextEditingController();
@@ -1750,6 +1761,7 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
     if (e != null) {
       _title.text = e.title;
       _poNumber.text = e.poNumber ?? '';
+      _plantName.text = e.plantName ?? '';
       _value.text = e.value.toString();
       _reminderDays = e.renewalReminderDays;
       _services.text = e.services.join(', ');
@@ -1794,6 +1806,7 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
   void dispose() {
     _title.dispose();
     _poNumber.dispose();
+    _plantName.dispose();
     _value.dispose();
     _services.dispose();
     _visitCount.dispose();
@@ -1931,6 +1944,18 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
       }
     }
 
+    final requiredVisits = math.min(_parseInt(_visitCount) ?? 0, 6);
+    for (var i = 0; i < requiredVisits; i++) {
+      if (_serviceDates[i] == null) {
+        AppToast.show(
+          context,
+          message: 'Visit ${i + 1} date is required ($requiredVisits visits).',
+          type: AppToastType.error,
+        );
+        return;
+      }
+    }
+
     setState(() => _loading = true);
     final pumps = _pumps
         .where(
@@ -1949,6 +1974,11 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
       'client_id': _clientId,
       'title': _title.text.trim(),
       if (_poNumber.text.trim().isNotEmpty) 'po_number': _poNumber.text.trim(),
+      // On edit, always send plant_name so clearing the field clears it.
+      if (_isEdit || _plantName.text.trim().isNotEmpty)
+        'plant_name': _plantName.text.trim().isEmpty
+            ? null
+            : _plantName.text.trim(),
       'start_date': _start!.toIso8601String().substring(0, 10),
       'end_date': _end!.toIso8601String().substring(0, 10),
       if (_visitCount.text.trim().isNotEmpty)
@@ -2055,6 +2085,8 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
                 const SizedBox(height: 12),
               ],
               _field('Title *', _title, hint: 'Annual Maintenance'),
+              const SizedBox(height: 12),
+              _field('Client Plant', _plantName, hint: 'Pune Plant'),
               const SizedBox(height: 12),
               _field('PO Number', _poNumber, hint: 'PO-1234'),
               const SizedBox(height: 12),

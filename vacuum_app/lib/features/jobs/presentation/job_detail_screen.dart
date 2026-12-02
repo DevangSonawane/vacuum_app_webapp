@@ -590,7 +590,9 @@ class _HeaderCard extends StatelessWidget {
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        job.clientName.isNotEmpty ? job.clientName : '—',
+                        job.clientDisplayName.isNotEmpty
+                            ? job.clientDisplayName
+                            : '—',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -658,6 +660,12 @@ class _InfoGrid extends StatelessWidget {
         value: job.clientName.isNotEmpty ? job.clientName : '—',
         icon: Icons.groups_outlined,
       ),
+      if ((job.amcPlantName ?? '').isNotEmpty)
+        (
+          label: 'Plant',
+          value: job.amcPlantName!,
+          icon: Icons.factory_outlined,
+        ),
       (
         label: 'Technician',
         value: job.technicianDisplayName.isNotEmpty

@@ -22,6 +22,8 @@ class AmcContract {
     required this.pumps,
     this.daysLeft,
     this.poNumber,
+    this.plantName,
+    this.createdByName,
     this.visitCount,
     this.breakdownVisitCount,
     this.pumpsCount,
@@ -52,6 +54,8 @@ class AmcContract {
   final List<AmcPump> pumps;
   final int? daysLeft; // json: days_left
   final String? poNumber; // json: po_number
+  final String? plantName; // json: plant_name
+  final String? createdByName; // json: created_by_name
   final int? visitCount; // json: visit_count
   final int? breakdownVisitCount; // json: breakdown_visit_count
   final int? pumpsCount; // json: pumps_count
@@ -111,6 +115,8 @@ class AmcContract {
           .toList(),
       daysLeft: iOrNull(json['days_left']),
       poNumber: (json['po_number'] as Object?)?.toString(),
+      plantName: _blankToNull(json['plant_name']),
+      createdByName: _blankToNull(json['created_by_name']),
       visitCount: iOrNull(json['visit_count']),
       breakdownVisitCount: iOrNull(json['breakdown_visit_count']),
       pumpsCount: iOrNull(json['pumps_count']),
@@ -119,6 +125,11 @@ class AmcContract {
       gstPercent: nOrNull(json['gst_percent']),
     );
   }
+}
+
+String? _blankToNull(Object? v) {
+  final text = v?.toString().trim() ?? '';
+  return text.isEmpty ? null : text;
 }
 
 class AmcPump {

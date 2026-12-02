@@ -142,6 +142,8 @@ class AmcNotifier extends AsyncNotifier<AmcState> {
         contract.clientName,
         contract.status,
         contract.poNumber ?? '',
+        contract.plantName ?? '',
+        contract.createdByName ?? '',
         contract.startDate ?? '',
         contract.endDate ?? '',
         contract.nextServiceDate ?? '',
