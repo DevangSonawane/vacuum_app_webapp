@@ -9,6 +9,8 @@ import '../../../shared/widgets/app_card.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/section_header.dart';
 import '../../../shared/widgets/shimmer_box.dart';
+import '../../../core/utils/api_date.dart';
+import '../../plants/presentation/plants_section.dart';
 import '../application/clients_notifier.dart';
 import '../domain/client.dart';
 
@@ -215,6 +217,8 @@ class _ClientDetailScreenState extends ConsumerState<ClientDetailScreen> {
                           ],
                         ),
                       ),
+                      const SizedBox(height: 16),
+                      PlantsSection(clientId: client.id),
                       if (client.stats != null) ...[
                         const SizedBox(height: 16),
                         Text(
@@ -258,11 +262,7 @@ class _ClientDetailScreenState extends ConsumerState<ClientDetailScreen> {
     );
   }
 
-  String _shortDate(String? raw) {
-    final t = (raw ?? '').trim();
-    if (t.isEmpty || t.length < 10) return '—';
-    return t.substring(0, 10);
-  }
+  String _shortDate(String? raw) => fmtApiDate(raw);
 }
 
 class _HeroPill extends StatelessWidget {

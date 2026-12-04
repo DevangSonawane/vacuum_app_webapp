@@ -2,8 +2,10 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/constants/app_colors.dart';
+import '../../../core/utils/api_date.dart';
 import '../../../core/utils/error_message.dart';
 import '../../../core/utils/initials.dart';
 import '../../../core/utils/revenue.dart';
@@ -14,6 +16,7 @@ import '../../../shared/widgets/section_header.dart';
 import '../../../shared/widgets/shimmer_box.dart';
 import '../../../shared/widgets/stat_card.dart';
 import '../../../shared/widgets/status_badge.dart';
+import '../../../shared/widgets/visit_status_badge.dart';
 import '../application/dashboard_notifier.dart';
 import '../domain/dashboard_data.dart';
 
@@ -126,6 +129,10 @@ class _DashboardBody extends ConsumerWidget {
                 ),
               ],
             ),
+            if (data.amcOverview != null) ...[
+              const SizedBox(height: 16),
+              _AmcOverviewCard(overview: data.amcOverview!),
+            ],
             const SizedBox(height: 16),
             _JobsAndRevenueCard(items: data.monthlyStats),
             const SizedBox(height: 16),
@@ -559,7 +566,9 @@ class _VisitListCard extends StatelessWidget {
                               : AppColors.gray50,
                           borderRadius: BorderRadius.circular(14),
                           border: Border.all(
-                            color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+                            color: Theme.of(
+                              context,
+                            ).dividerColor.withValues(alpha: 0.12),
                           ),
                         ),
                         child: Row(
@@ -605,6 +614,14 @@ class _VisitListCard extends StatelessWidget {
                                             color: Theme.of(context).hintColor,
                                           ),
                                         ),
+                                      if ((visit.plantName ?? '').isNotEmpty)
+                                        Text(
+                                          visit.plantName!,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: Theme.of(context).hintColor,
+                                          ),
+                                        ),
                                       if ((visit.siteLocation ?? '').isNotEmpty)
                                         Text(
                                           visit.siteLocation!,
@@ -613,12 +630,30 @@ class _VisitListCard extends StatelessWidget {
                                             color: Theme.of(context).hintColor,
                                           ),
                                         ),
-                                      if ((visit.clientPhone ?? '').isNotEmpty)
+                                      if ((visit.contactPerson ?? '')
+                                          .isNotEmpty)
                                         Text(
-                                          visit.clientPhone!,
+                                          visit.contactPerson!,
                                           style: TextStyle(
                                             fontSize: 11,
                                             color: Theme.of(context).hintColor,
+                                          ),
+                                        ),
+                                      if ((visit.clientPhone ?? '').isNotEmpty)
+                                        InkWell(
+                                          onTap: () => launchUrl(
+                                            Uri(
+                                              scheme: 'tel',
+                                              path: visit.clientPhone,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            visit.clientPhone!,
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              color: AppColors.blue600,
+                                              fontWeight: FontWeight.w700,
+                                            ),
                                           ),
                                         ),
                                     ],
@@ -631,12 +666,25 @@ class _VisitListCard extends StatelessWidget {
                               crossAxisAlignment: CrossAxisAlignment.end,
                               children: [
                                 StatusBadge(label: visit.status),
+                                if ((visit.visitStatus ?? '').isNotEmpty) ...[
+                                  const SizedBox(height: 4),
+                                  VisitStatusBadge(
+                                    status: visit.visitStatus!,
+                                    compact: true,
+                                  ),
+                                ],
                                 if (showDate &&
-                                    (visit.scheduledDate ?? '').isNotEmpty)
+                                    apiDate(
+                                          visit.scheduledDate ??
+                                              visit.startDate,
+                                        ) !=
+                                        null)
                                   Padding(
                                     padding: const EdgeInsets.only(top: 6),
                                     child: Text(
-                                      visit.scheduledDate!.substring(0, 10),
+                                      fmtApiDate(
+                                        visit.scheduledDate ?? visit.startDate,
+                                      ),
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w700,
@@ -702,7 +750,9 @@ class _JobStatusCard extends StatelessWidget {
                   ? [
                       PieChartSectionData(
                         value: 1,
-                        color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+                        color: Theme.of(
+                          context,
+                        ).dividerColor.withValues(alpha: 0.12),
                         radius: 40,
                         showTitle: false,
                       ),
@@ -1031,7 +1081,9 @@ class _RecentJobsCard extends StatelessWidget {
               child: Container(
                 decoration: BoxDecoration(
                   border: Border.all(
-                    color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+                    color: Theme.of(
+                      context,
+                    ).dividerColor.withValues(alpha: 0.12),
                   ),
                 ),
                 child: SingleChildScrollView(
@@ -1154,6 +1206,200 @@ class _DashboardSkeleton extends StatelessWidget {
           const AppCard(child: ShimmerBox(height: 200)),
           const SizedBox(height: 16),
           const AppCard(child: ShimmerBox(height: 220)),
+        ],
+      ),
+    );
+  }
+}
+
+class _AmcOverviewCard extends StatelessWidget {
+  const _AmcOverviewCard({required this.overview});
+
+  final AmcOverview overview;
+
+  @override
+  Widget build(BuildContext context) {
+    final o = overview;
+    final width = MediaQuery.sizeOf(context).width;
+    final cols = width >= 1024 ? 5 : (width >= 600 ? 3 : 2);
+    final hint = Theme.of(context).hintColor;
+
+    Widget tile(String label, int value, Color color, {VoidCallback? onTap}) =>
+        InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.08),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: color.withValues(alpha: 0.2)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Text(
+                  '$value',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w900,
+                    color: color,
+                  ),
+                ),
+                Text(
+                  label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: hint),
+                ),
+              ],
+            ),
+          ),
+        );
+
+    return AppCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'AMC & Service',
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.calendar_month_outlined, size: 16),
+                label: const Text('AMC Calendar'),
+                onPressed: () => context.push('/amc/calendar'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          GridView.count(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            crossAxisCount: cols,
+            crossAxisSpacing: 8,
+            mainAxisSpacing: 8,
+            childAspectRatio: 1.9,
+            children: [
+              tile('AMC clients', o.totalAmcClients, AppColors.blue600),
+              tile('AMC plants', o.totalAmcPlants, AppColors.purple500),
+              tile('AMC pumps', o.totalAmcPumps, AppColors.blue500),
+              tile(
+                'Running contracts',
+                o.runningContracts,
+                AppColors.emerald500,
+                onTap: () => context.go('/amc'),
+              ),
+              tile(
+                'Upcoming AMC visits (30 days)',
+                o.upcomingAmcVisits,
+                AppColors.blue600,
+              ),
+              tile('Pending visits', o.pendingVisits, AppColors.red500),
+              tile(
+                'Completed this month',
+                o.completedVisitsThisMonth,
+                AppColors.emerald500,
+              ),
+              tile(
+                'Completed this year',
+                o.completedVisitsThisYear,
+                AppColors.emerald500,
+              ),
+              tile('AMC expiring soon', o.amcExpiringSoon, AppColors.orange500),
+              tile(
+                'Pending service / breakdown',
+                o.pendingServiceVisits,
+                AppColors.amber500,
+              ),
+            ],
+          ),
+          if (o.expiringContracts.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Text(
+              'Expiring contracts',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 6),
+            for (final c in o.expiringContracts)
+              InkWell(
+                onTap: () => context.push('/amc/${c.id}/edit'),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          [
+                            c.clientName ?? c.title,
+                            if ((c.plantName ?? '').isNotEmpty) c.plantName!,
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      Text(
+                        c.daysLeft == null
+                            ? fmtApiDate(c.endDate)
+                            : '${c.daysLeft} days · ${fmtApiDate(c.endDate)}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.orange500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+          if (o.upcomingVisits.isNotEmpty) ...[
+            const SizedBox(height: 14),
+            const Text(
+              'Upcoming visits',
+              style: TextStyle(fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 6),
+            for (final v in o.upcomingVisits)
+              InkWell(
+                onTap: () => context.push('/jobs/${v.id}'),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    children: [
+                      SizedBox(
+                        width: 80,
+                        child: Text(
+                          fmtApiDate(v.scheduledDate),
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Text(
+                          [
+                            if ((v.clientName ?? '').isNotEmpty) v.clientName!,
+                            if ((v.plantName ?? '').isNotEmpty) v.plantName!,
+                          ].join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                      if ((v.visitStatus ?? '').isNotEmpty)
+                        VisitStatusBadge(status: v.visitStatus!, compact: true),
+                    ],
+                  ),
+                ),
+              ),
+          ],
         ],
       ),
     );

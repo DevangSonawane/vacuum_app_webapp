@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 
+import '../domain/amc_calendar.dart';
 import '../domain/amc_contract.dart';
 
 class AmcRepository {
@@ -10,12 +11,18 @@ class AmcRepository {
   Future<List<AmcContract>> fetchContracts({
     String status = '',
     int limit = 100,
+    int? clientId,
+    int? plantId,
+    String search = '',
   }) async {
     final response = await _dio.get(
       'amc',
       queryParameters: {
         'limit': limit,
         if (status.isNotEmpty && status != 'All') 'status': status,
+        'client_id': ?clientId,
+        'plant_id': ?plantId,
+        if (search.trim().isNotEmpty) 'search': search.trim(),
       },
     );
     final root = _asMap(response.data);
@@ -83,8 +90,43 @@ class AmcRepository {
     throw Exception('Invalid Excel response from server.');
   }
 
-  Future<void> update(String id, Map<String, dynamic> payload) =>
-      _dio.put('amc/$id', data: payload);
+  /// Returns what the AMC calendar changed on the Visit Schedule, if reported.
+  Future<VisitSync?> update(String id, Map<String, dynamic> payload) async {
+    final res = await _dio.put('amc/$id', data: payload);
+    final data = _asMap(_asMap(res.data)['data']);
+    final sync = data['visit_sync'] ?? _asMap(res.data)['visit_sync'];
+    return sync is Map ? VisitSync.fromJson(_asMap(sync)) : null;
+  }
+
+  /// GET /amc/calendar. [fy] true = financial year (Apr–Mar).
+  Future<AmcCalendar> fetchCalendar({
+    required int year,
+    bool fy = true,
+    int? clientId,
+    int? plantId,
+    String status = '',
+  }) async {
+    final res = await _dio.get(
+      'amc/calendar',
+      queryParameters: {
+        'year': year,
+        'fy': fy ? 1 : 0,
+        'client_id': ?clientId,
+        'plant_id': ?plantId,
+        if (status.isNotEmpty) 'status': status,
+      },
+    );
+    return AmcCalendar.fromJson(_asMap(res.data));
+  }
+
+  /// POST /amc/sync-visits (admin only).
+  Future<VisitSync> syncVisits() async {
+    final res = await _dio.post('amc/sync-visits');
+    final root = _asMap(res.data);
+    final data = root['data'] is Map ? _asMap(root['data']) : root;
+    return VisitSync.fromJson(data);
+  }
+
   Future<void> delete(String id) => _dio.delete('amc/$id');
 
   static Map<String, dynamic> _asMap(dynamic v) {

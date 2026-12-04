@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 
 String friendlyErrorMessage(
@@ -7,6 +9,11 @@ String friendlyErrorMessage(
   if (error is DioException) {
     final status = error.response?.statusCode;
     final bodyMessage = _messageFromBody(error);
+    final code = errorCodeOf(error);
+
+    if (code == 'TECHNICIAN_NOT_FOUND') {
+      return 'No technician profile is linked to your account. Contact your administrator.';
+    }
 
     if (_isConnectionIssue(error)) {
       return 'Unable to reach the server. Please check your internet connection and try again.';
@@ -27,10 +34,10 @@ String friendlyErrorMessage(
     }
 
     if (status == 404) {
-      return 'The item you are looking for was not found.';
+      return bodyMessage ?? 'The item you are looking for was not found.';
     }
 
-    if (status == 422 || status == 400) {
+    if (status == 422 || status == 400 || status == 409) {
       if (bodyMessage != null) return bodyMessage;
       return 'Some details are invalid. Please check the form and try again.';
     }
@@ -56,8 +63,47 @@ String _cleanMessage(String text) {
   return text;
 }
 
-String? _messageFromBody(DioException error) {
+/// The API's `error_code` (e.g. `MISSING_REQUIRED_FIELDS`), if any.
+String? errorCodeOf(Object error) {
+  if (error is! DioException) return null;
+  final data = _bodyMap(error);
+  final code = data?['error_code']?.toString().trim();
+  return (code == null || code.isEmpty) ? null : code;
+}
+
+/// Field names the API flagged in `details.field` / `details.missing_fields`.
+List<String> errorFieldsOf(Object error) {
+  if (error is! DioException) return const [];
+  final details = _bodyMap(error)?['details'];
+  if (details is! Map) return const [];
+  return [
+    if (details['field'] != null) details['field'].toString(),
+    if (details['missing_fields'] is List)
+      for (final f in details['missing_fields'] as List) f.toString(),
+  ];
+}
+
+/// Error bodies on byte responses (Excel downloads) arrive undecoded.
+Map? _bodyMap(DioException error) {
   final data = error.response?.data;
+  if (data is Map) return data;
+  if (data is List<int>) {
+    try {
+      final decoded = jsonDecode(utf8.decode(data));
+      if (decoded is Map) return decoded;
+    } catch (_) {}
+  }
+  if (data is String && data.trim().startsWith('{')) {
+    try {
+      final decoded = jsonDecode(data);
+      if (decoded is Map) return decoded;
+    } catch (_) {}
+  }
+  return null;
+}
+
+String? _messageFromBody(DioException error) {
+  final data = _bodyMap(error);
   if (data is Map && data['message'] != null) {
     final message = data['message'].toString().trim();
     if (message.isNotEmpty) return message;

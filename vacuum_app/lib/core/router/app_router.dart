@@ -11,6 +11,7 @@ import '../../features/email_settings/presentation/email_settings_screen.dart';
 import '../../features/shell/presentation/app_shell.dart';
 import '../../features/clients/presentation/clients_screen.dart';
 import '../../features/clients/presentation/client_detail_screen.dart';
+import '../../features/amc/presentation/amc_calendar_screen.dart';
 import '../../features/amc/presentation/amc_screen.dart';
 import '../../features/attendance/presentation/attendance_screen.dart';
 import '../../features/attendance/presentation/attendance_employees_screen.dart';
@@ -174,6 +175,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                 ErpQuotationDetailScreen(id: state.pathParameters['id']!),
           ),
           GoRoute(path: '/amc', builder: (context, state) => const AmcScreen()),
+          GoRoute(
+            path: '/amc/calendar',
+            builder: (context, state) => const AmcCalendarScreen(),
+          ),
           GoRoute(
             path: '/amc/new',
             builder: (context, state) => const AmcCreateScreen(),

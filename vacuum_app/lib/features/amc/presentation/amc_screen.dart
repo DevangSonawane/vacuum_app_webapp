@@ -1,18 +1,17 @@
 // ignore_for_file: use_build_context_synchronously, dead_code
 
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:open_file/open_file.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/utils/api_date.dart';
+import '../../../core/utils/excel_download.dart';
 import '../../../core/utils/error_message.dart';
 import '../../../core/utils/revenue.dart';
 import '../../../shared/widgets/app_button.dart';
@@ -22,17 +21,28 @@ import '../../../shared/widgets/app_dropdown_field.dart';
 import '../../../shared/widgets/app_toast.dart';
 import '../../../shared/widgets/bottom_safe_area.dart';
 import '../../../shared/widgets/confirm_dialog.dart';
+import '../../../shared/widgets/date_input_field.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/shimmer_box.dart';
 import '../../../shared/widgets/status_badge.dart';
 import '../../auth/application/auth_notifier.dart';
 import '../../clients/domain/client.dart';
 import '../../clients/data/clients_repository.dart';
+import '../../plants/presentation/plant_picker.dart';
 import '../data/amc_repository.dart';
 import '../application/amc_notifier.dart';
 import '../domain/amc_contract.dart';
 
 const _amcStatuses = ['Active', 'Expiring Soon', 'Expired'];
+const _natures = ['Monthly', 'Bimonthly', 'Quarterly', 'Semester', 'Annually'];
+const _natureMonths = <String, int>{
+  'Monthly': 1,
+  'Bimonthly': 2,
+  'Quarterly': 3,
+  'Semester': 6,
+  'Annually': 12,
+};
+const _maxVisits = 8;
 
 const _statusGrad = <String, List<Color>>{
   'Active': [AppColors.blue500, AppColors.blue600],
@@ -175,12 +185,20 @@ class _AmcScreenState extends ConsumerState<AmcScreen> {
                               alignment: WrapAlignment.end,
                               children: [
                                 AppButton(
-                                  label: 'Export',
+                                  label: 'AMC Calendar',
                                   size: AppButtonSize.sm,
                                   variant: AppButtonVariant.secondary,
                                   leading: const Icon(
-                                    Icons.download_outlined,
+                                    Icons.calendar_month_outlined,
                                   ),
+                                  onPressed: () =>
+                                      context.push('/amc/calendar'),
+                                ),
+                                AppButton(
+                                  label: 'Export',
+                                  size: AppButtonSize.sm,
+                                  variant: AppButtonVariant.secondary,
+                                  leading: const Icon(Icons.download_outlined),
                                   onPressed: () => _openExportDialog(context),
                                 ),
                                 if (canEdit)
@@ -273,11 +291,14 @@ class _AmcScreenState extends ConsumerState<AmcScreen> {
       confirmLabel: 'Remove',
     );
     if (!confirmed || !context.mounted) return;
-    final ok = await ref.read(amcProvider.notifier).deleteContract(c.id);
+    final notifier = ref.read(amcProvider.notifier);
+    final ok = await notifier.deleteContract(c.id);
     if (!context.mounted) return;
     AppToast.show(
       context,
-      message: ok ? 'Contract removed' : 'Delete failed',
+      message: ok
+          ? 'Contract removed. Planned visits that never started were removed too.'
+          : (notifier.lastError ?? 'Delete failed'),
       type: ok ? AppToastType.success : AppToastType.error,
     );
   }
@@ -298,9 +319,7 @@ class _AmcScreenState extends ConsumerState<AmcScreen> {
     await showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (dialogContext) => _AmcExportDialog(
-        dio: ref.read(dioProvider),
-      ),
+      builder: (dialogContext) => _AmcExportDialog(dio: ref.read(dioProvider)),
     );
   }
 }
@@ -566,10 +585,14 @@ class _AmcCreateScreenState extends ConsumerState<AmcCreateScreen> {
               .createWithResult(payload);
           if (!mounted) return;
 
+          final sync = created.visitSync;
           AppToast.show(
             context,
-            message: 'AMC contract created!',
+            message: sync == null
+                ? 'AMC contract created!'
+                : 'AMC contract created. ${sync.describe()}.',
             type: AppToastType.success,
+            duration: const Duration(seconds: 5),
           );
           await _showSendEmailDialog(
             contractId: created.id,
@@ -634,19 +657,23 @@ class _AmcEditScreenState extends ConsumerState<AmcEditScreen> {
             dio: ref.read(dioProvider),
             existing: contract,
             onSubmit: (payload, isEdit, id) async {
-              final ok = isEdit && id != null
-                  ? await ref
-                        .read(amcProvider.notifier)
-                        .updateContract(id, payload)
-                  : await ref.read(amcProvider.notifier).create(payload);
+              final notifier = ref.read(amcProvider.notifier);
+              notifier.lastVisitSync = null;
+              final ok = await notifier.updateContract(id!, payload);
               if (!context.mounted) return;
               if (ok) {
                 Navigator.of(context).pop();
               }
+              final sync = notifier.lastVisitSync;
               AppToast.show(
                 context,
-                message: ok ? 'Contract updated!' : 'Operation failed',
+                message: ok
+                    ? (sync == null || sync.isEmpty
+                          ? 'Contract updated!'
+                          : 'Contract updated. ${sync.describe()}.')
+                    : (notifier.lastError ?? 'Operation failed'),
                 type: ok ? AppToastType.success : AppToastType.error,
+                duration: const Duration(seconds: 5),
               );
             },
           );
@@ -911,25 +938,26 @@ class _AmcExportDialog extends StatefulWidget {
 }
 
 class _AmcExportDialogState extends State<_AmcExportDialog> {
-  final _yearController = TextEditingController();
   bool _loadingClients = true;
   bool _exporting = false;
+  bool _full = true;
+  bool _fy = true;
+  late int _year = _defaultFyStart();
   String _status = '';
-  String _clientId = '';
+  int? _clientId;
+  int? _plantId;
   List<Client> _clients = const [];
   String? _error;
+
+  static int _defaultFyStart() {
+    final now = DateTime.now();
+    return now.month >= 4 ? now.year : now.year - 1;
+  }
 
   @override
   void initState() {
     super.initState();
-    _yearController.text = DateTime.now().year.toString();
     _loadClients();
-  }
-
-  @override
-  void dispose() {
-    _yearController.dispose();
-    super.dispose();
   }
 
   Future<void> _loadClients() async {
@@ -941,9 +969,7 @@ class _AmcExportDialogState extends State<_AmcExportDialog> {
       final repo = ClientsRepository(dio: widget.dio);
       final clients = await repo.fetchClients(limit: 500, search: '', type: '');
       if (!mounted) return;
-      setState(() {
-        _clients = clients;
-      });
+      setState(() => _clients = clients);
     } catch (err) {
       if (!mounted) return;
       setState(() {
@@ -955,46 +981,42 @@ class _AmcExportDialogState extends State<_AmcExportDialog> {
     }
   }
 
+  String get _periodLabel {
+    if (!_fy) return '$_year';
+    final a = (_year % 100).toString().padLeft(2, '0');
+    final b = ((_year + 1) % 100).toString().padLeft(2, '0');
+    return 'FY$a-$b';
+  }
+
   Future<void> _download() async {
     if (_exporting) return;
-    final repo = AmcRepository(dio: widget.dio);
     setState(() => _exporting = true);
     try {
-      final bytes = await repo.exportExcel(
-        status: _status,
-        year: _yearController.text.trim(),
-        clientId: _clientId,
+      await downloadAndOpenExcel(
+        widget.dio,
+        _full ? 'amc/export/full' : 'amc/export/excel',
+        query: {
+          'year': _year,
+          'fy': _fy ? 1 : 0,
+          'status': _status,
+          'client_id': _clientId,
+          'plant_id': _plantId,
+        },
+        fallbackFileName:
+            'AMC_Calendar_$_periodLabel${_full ? '_Full' : ''}.xlsx',
       );
-
-      final tempDir = await getTemporaryDirectory();
-      final parts = <String>[
-        'AMC_Visit_Calendar',
-        _yearController.text.trim(),
-        if (_status.trim().isNotEmpty) _status.trim(),
-      ].where((part) => part.isNotEmpty).toList(growable: false);
-      final fileName = '${parts.join('_')}.xlsx';
-      final file = File('${tempDir.path}/$fileName');
-      await file.writeAsBytes(bytes, flush: true);
-
-      final opened = await OpenFile.open(file.path);
-      if (opened.type != ResultType.done) {
-        throw Exception(opened.message);
-      }
-
       if (!mounted) return;
       AppToast.show(
         context,
         message: 'Excel downloaded!',
         type: AppToastType.success,
       );
-      if (Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
-      }
+      if (Navigator.of(context).canPop()) Navigator.of(context).pop();
     } catch (err) {
       if (!mounted) return;
       AppToast.show(
         context,
-        message: friendlyErrorMessage(err),
+        message: friendlyErrorMessage(err, fallback: 'Export failed'),
         type: AppToastType.error,
       );
     } finally {
@@ -1004,69 +1026,107 @@ class _AmcExportDialogState extends State<_AmcExportDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final currentYear = DateTime.now().year;
-    final yearOptions = <AppDropdownItem<String>>[
-      const AppDropdownItem<String>(value: '', label: 'All Years'),
-      for (final y in [currentYear - 1, currentYear, currentYear + 1])
-        AppDropdownItem<String>(value: '$y', label: '$y'),
-    ];
-    final statusOptions = const [
-      AppDropdownItem<String>(value: '', label: 'All Statuses'),
-      AppDropdownItem<String>(value: 'Active', label: 'Active'),
-      AppDropdownItem<String>(value: 'Expiring Soon', label: 'Expiring Soon'),
-      AppDropdownItem<String>(value: 'Expired', label: 'Expired'),
-    ];
-    final clientOptions = <AppDropdownItem<String>>[
-      const AppDropdownItem<String>(value: '', label: 'All Clients'),
-      for (final client in _clients)
-        AppDropdownItem<String>(value: '${client.id}', label: client.name),
-    ];
+    final base = _defaultFyStart();
+    final years = [for (var y = base - 3; y <= base + 1; y++) y];
+    String yearLabel(int y) => _fy
+        ? 'FY ${(y % 100).toString().padLeft(2, '0')}-${((y + 1) % 100).toString().padLeft(2, '0')}'
+        : '$y';
 
     return AlertDialog(
-      title: const Text('Export AMC Visit Calendar'),
+      title: const Text('Export AMC Excel'),
       content: SingleChildScrollView(
         child: SizedBox(
           width: 420,
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              SegmentedButton<bool>(
+                segments: const [
+                  ButtonSegment(value: true, label: Text('Full workbook')),
+                  ButtonSegment(value: false, label: Text('Calendar only')),
+                ],
+                selected: {_full},
+                onSelectionChanged: (v) => setState(() => _full = v.first),
+              ),
+              const SizedBox(height: 8),
               Text(
-                'Download an Excel visit calendar: one row per scheduled visit, with technician, visit status and service report.',
-                style: TextStyle(color: Theme.of(context).hintColor),
+                _full
+                    ? 'Office format: AMC register, Calender (per pump), Visit Planner, Visit Schedule, Month View and Region sheets.'
+                    : 'The AMC calendar sheet only.',
+                style: TextStyle(
+                  color: Theme.of(context).hintColor,
+                  fontSize: 12,
+                ),
               ),
               const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: AppDropdownField<bool>(
+                      label: 'Period',
+                      value: _fy,
+                      items: const [
+                        AppDropdownItem(value: true, label: 'Financial year'),
+                        AppDropdownItem(value: false, label: 'Calendar year'),
+                      ],
+                      onChanged: (v) => setState(() => _fy = v ?? true),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: AppDropdownField<int>(
+                      label: 'Year',
+                      value: _year,
+                      items: [
+                        for (final y in years)
+                          AppDropdownItem(value: y, label: yearLabel(y)),
+                      ],
+                      onChanged: (v) => setState(() => _year = v ?? _year),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
               AppDropdownField<String>(
                 label: 'Status',
                 value: _status,
-                items: statusOptions,
-                allowNull: true,
-                nullLabel: 'All Statuses',
+                items: const [
+                  AppDropdownItem(value: '', label: 'All Statuses'),
+                  AppDropdownItem(value: 'Active', label: 'Active'),
+                  AppDropdownItem(
+                    value: 'Expiring Soon',
+                    label: 'Expiring Soon',
+                  ),
+                  AppDropdownItem(value: 'Expired', label: 'Expired'),
+                ],
                 onChanged: (value) => setState(() => _status = value ?? ''),
               ),
               const SizedBox(height: 12),
-              AppDropdownField<String>(
-                label: 'Year (visit date year)',
-                value: _yearController.text.trim().isEmpty
-                    ? null
-                    : _yearController.text.trim(),
-                items: yearOptions,
-                allowNull: true,
-                nullLabel: 'All Years',
-                onChanged: (value) {
-                  setState(() {
-                    _yearController.text = value ?? '';
-                  });
-                },
-              ),
-              const SizedBox(height: 12),
-              AppDropdownField<String>(
+              AppDropdownField<int>(
                 label: 'Client',
                 value: _clientId,
-                items: clientOptions,
+                items: [
+                  for (final client in _clients)
+                    AppDropdownItem(value: client.id, label: client.name),
+                ],
                 allowNull: true,
                 nullLabel: 'All Clients',
-                onChanged: (value) => setState(() => _clientId = value ?? ''),
+                onChanged: (value) => setState(() {
+                  _clientId = value;
+                  _plantId = null;
+                }),
               ),
+              if (_clientId != null) ...[
+                const SizedBox(height: 12),
+                PlantPicker(
+                  label: 'Plant',
+                  clientId: _clientId,
+                  value: _plantId,
+                  allowNone: true,
+                  onChanged: (p) => setState(() => _plantId = p?.id),
+                ),
+              ],
               if (_loadingClients) ...[
                 const SizedBox(height: 12),
                 const LinearProgressIndicator(),
@@ -1086,15 +1146,13 @@ class _AmcExportDialogState extends State<_AmcExportDialog> {
       ),
       actions: [
         TextButton(
-          onPressed: _exporting
-              ? null
-              : () => Navigator.of(context).pop(),
+          onPressed: _exporting ? null : () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),
         AppButton(
           label: _exporting ? 'Exporting…' : 'Download Excel',
           loading: _exporting,
-          onPressed: (_exporting || _loadingClients) ? null : _download,
+          onPressed: _exporting ? null : _download,
         ),
       ],
     );
@@ -1137,7 +1195,9 @@ class _FilterTabs extends StatelessWidget {
                         ? (isDark ? AppColors.gray800 : const Color(0xFFDBEAFE))
                         : Colors.transparent,
                     border: Border.all(
-                      color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+                      color: Theme.of(
+                        context,
+                      ).dividerColor.withValues(alpha: 0.12),
                     ),
                   ),
                   child: Row(
@@ -1161,7 +1221,9 @@ class _FilterTabs extends StatelessWidget {
                             vertical: 2,
                           ),
                           decoration: BoxDecoration(
-                            color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+                            color: Theme.of(
+                              context,
+                            ).dividerColor.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
@@ -1204,6 +1266,7 @@ class _AmcCard extends StatelessWidget {
     final grad =
         _statusGrad[contract.status] ?? [AppColors.gray400, AppColors.gray500];
     final plant = (contract.plantName ?? '').trim();
+    final location = (contract.plantLocation ?? '').trim();
     return AppCard(
       hover: true,
       child: Column(
@@ -1259,6 +1322,21 @@ class _AmcCard extends StatelessWidget {
                         fg: AppColors.purple500,
                       ),
                     ],
+                    if (location.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      _Meta(icon: Icons.location_on_outlined, text: location),
+                    ],
+                    if ((contract.contactPerson ?? '').isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      _Meta(
+                        icon: Icons.person_outline,
+                        text: [
+                          contract.contactPerson!,
+                          if ((contract.contactPhone ?? '').isNotEmpty)
+                            contract.contactPhone!,
+                        ].join(' · '),
+                      ),
+                    ],
                     if ((contract.clientEmail ?? '').trim().isNotEmpty) ...[
                       const SizedBox(height: 6),
                       _Meta(
@@ -1292,7 +1370,9 @@ class _AmcCard extends StatelessWidget {
                           : AppColors.gray100,
                       borderRadius: BorderRadius.circular(999),
                       border: Border.all(
-                        color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+                        color: Theme.of(
+                          context,
+                        ).dividerColor.withValues(alpha: 0.12),
                       ),
                     ),
                     child: Text(
@@ -1377,9 +1457,45 @@ class _AmcCard extends StatelessWidget {
                                   color: Theme.of(context).hintColor,
                                 ),
                               ),
+                              if (contract.pumps[i].serviceDates.isNotEmpty)
+                                Text(
+                                  'Serviced: ${contract.pumps[i].serviceDates.map(fmtDmy).join(', ')}',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: Theme.of(context).hintColor,
+                                  ),
+                                ),
+                              if (contract.pumps[i].breakdownDates.isNotEmpty)
+                                Text(
+                                  'Breakdown: ${contract.pumps[i].breakdownDates.map(fmtDmy).join(', ')}',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: AppColors.red500,
+                                  ),
+                                ),
                             ],
                           ),
                         ),
+                        if (contract.pumps[i].nextService != null)
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.end,
+                            children: [
+                              Text(
+                                'Next service',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  color: Theme.of(context).hintColor,
+                                ),
+                              ),
+                              Text(
+                                fmtDmy(contract.pumps[i].nextService),
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ],
+                          ),
                       ],
                     ),
                   ],
@@ -1575,6 +1691,14 @@ class _InfoGrid extends StatelessWidget {
             ),
           ],
         ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            item('Nature', contract.nature ?? '—'),
+            const SizedBox(width: 10),
+            item('Region', contract.region ?? '—'),
+          ],
+        ),
         if ((contract.createdByName ?? '').trim().isNotEmpty) ...[
           const SizedBox(height: 10),
           Row(
@@ -1676,32 +1800,7 @@ class _Pill extends StatelessWidget {
   }
 }
 
-String _shortDate(String? iso) {
-  final v = (iso ?? '').trim();
-  if (v.isEmpty) return '—';
-  final raw = v.length >= 10 ? v.substring(0, 10) : v;
-  final parsed = DateTime.tryParse(raw);
-  if (parsed == null) return raw;
-  return _formatFriendlyDate(parsed);
-}
-
-String _formatFriendlyDate(DateTime date) {
-  const months = [
-    'Jan',
-    'Feb',
-    'Mar',
-    'Apr',
-    'May',
-    'Jun',
-    'Jul',
-    'Aug',
-    'Sep',
-    'Oct',
-    'Nov',
-    'Dec',
-  ];
-  return '${date.day} ${months[date.month - 1]} ${date.year}';
-}
+String _shortDate(String? iso) => fmtApiDate(iso);
 
 class _AmcFormSheet extends StatefulWidget {
   const _AmcFormSheet({
@@ -1728,7 +1827,6 @@ class _AmcFormSheet extends StatefulWidget {
 class _AmcFormSheetState extends State<_AmcFormSheet> {
   final _title = TextEditingController();
   final _poNumber = TextEditingController();
-  final _plantName = TextEditingController();
   final _value = TextEditingController();
   final _services = TextEditingController();
   final _visitCount = TextEditingController();
@@ -1737,13 +1835,17 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
   final _perPumpPrice = TextEditingController();
   final _totalPrice = TextEditingController();
   final _gstPercent = TextEditingController();
-  final List<DateTime?> _serviceDates = List<DateTime?>.filled(6, null);
+  final List<DateTime?> _serviceDates = List<DateTime?>.filled(
+    _maxVisits,
+    null,
+  );
+  int? _plantId;
+  String? _legacyPlantName;
+  String? _nature; // null = let the backend pick from visit count
   final List<_PumpEntry> _pumps = [];
 
   DateTime? _start;
   DateTime? _end;
-  DateTime? _nextService;
-  DateTime? _lastService;
 
   bool _loading = false;
   bool _fetching = true;
@@ -1761,13 +1863,14 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
     if (e != null) {
       _title.text = e.title;
       _poNumber.text = e.poNumber ?? '';
-      _plantName.text = e.plantName ?? '';
+      _plantId = e.plantId;
+      _legacyPlantName = e.plantId == null ? e.plantName : null;
+      _nature = _natures.contains(e.nature) ? e.nature : null;
       _value.text = e.value.toString();
       _reminderDays = e.renewalReminderDays;
       _services.text = e.services.join(', ');
       _start = _parse(e.startDate);
       _end = _parse(e.endDate);
-      _nextService = _parse(e.nextServiceDate);
       _clientId = e.clientId;
       _clientName = e.clientName;
       _visitCount.text = e.visitCount?.toString() ?? '';
@@ -1776,19 +1879,17 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
       _perPumpPrice.text = e.perPumpPrice?.toString() ?? '';
       _totalPrice.text = e.totalPrice?.toString() ?? '';
       _gstPercent.text = e.gstPercent?.toString() ?? '';
-      _lastService = _parse(e.lastServiceDate);
-      _serviceDates[0] = _parse(e.serviceDate1);
-      _serviceDates[1] = _parse(e.serviceDate2);
-      _serviceDates[2] = _parse(e.serviceDate3);
-      _serviceDates[3] = _parse(e.serviceDate4);
-      _serviceDates[4] = _parse(e.serviceDate5);
-      _serviceDates[5] = _parse(e.serviceDate6);
+      final days = e.serviceDays;
+      for (var i = 0; i < _maxVisits; i++) {
+        _serviceDates[i] = days[i];
+      }
       _pumps.addAll(
         e.pumps.isEmpty
             ? const []
             : e.pumps
                   .map(
                     (pump) => _PumpEntry(
+                      id: pump.id,
                       serial: pump.serialNumber,
                       model: pump.modelNumber,
                     ),
@@ -1806,7 +1907,6 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
   void dispose() {
     _title.dispose();
     _poNumber.dispose();
-    _plantName.dispose();
     _value.dispose();
     _services.dispose();
     _visitCount.dispose();
@@ -1821,7 +1921,7 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
     super.dispose();
   }
 
-  DateTime? _parse(String? iso) => iso == null ? null : DateTime.tryParse(iso);
+  DateTime? _parse(String? iso) => apiDate(iso);
 
   int? _parseInt(TextEditingController ctrl) {
     final text = ctrl.text.trim();
@@ -1849,9 +1949,10 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
 
     final totalMonths =
         ((end.year - start.year) * 12) + (end.month - start.month);
-    final interval = math.max(1, (totalMonths / visits).round());
-    final maxVisits = math.min(visits, 6);
-    final dates = List<DateTime?>.filled(6, null);
+    final interval =
+        _natureMonths[_nature] ?? math.max(1, (totalMonths / visits).round());
+    final maxVisits = math.min(visits, _maxVisits);
+    final dates = List<DateTime?>.filled(_maxVisits, null);
 
     for (var i = 0; i < maxVisits; i++) {
       dates[i] = DateTime(
@@ -1865,8 +1966,6 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
       for (var i = 0; i < maxVisits; i++) {
         _serviceDates[i] = dates[i];
       }
-      _nextService = dates.first;
-      _lastService = dates[maxVisits - 1];
     });
   }
 
@@ -1885,9 +1984,25 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
     setState(() => _pumps.add(_PumpEntry()));
   }
 
-  void _removePump(int index) {
+  Future<void> _removePump(int index) async {
+    final pump = _pumps[index];
+    if (pump.id != null) {
+      final ok = await showConfirmDialog(
+        context,
+        title: 'Remove pump',
+        body:
+            'Removing ${pump.serial.text.trim().isEmpty ? 'this pump' : pump.serial.text.trim()} will delete its service history when you save.',
+        confirmLabel: 'Remove',
+      );
+      if (!ok || !mounted) return;
+    }
+    if (!mounted) return;
     if (_pumps.length == 1) {
-      setState(() => _pumps.first.clear());
+      // Replace rather than clear, so a removed pump's id isn't reused.
+      setState(() {
+        _pumps.removeAt(0).dispose();
+        _pumps.add(_PumpEntry());
+      });
       return;
     }
     setState(() {
@@ -1925,26 +2040,36 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
       return;
     }
 
-    if (_lastService != null) {
-      if (_lastService!.isBefore(_start!)) {
-        AppToast.show(
-          context,
-          message: 'Last service date cannot be before the start date',
-          type: AppToastType.error,
-        );
-        return;
-      }
-      if (_lastService!.isAfter(_end!)) {
-        AppToast.show(
-          context,
-          message: 'Last service date cannot be after the end date',
-          type: AppToastType.error,
-        );
-        return;
-      }
+    if (_plantId == null) {
+      AppToast.show(
+        context,
+        message: 'Select the plant for this AMC (or add one with "New plant").',
+        type: AppToastType.error,
+      );
+      return;
     }
 
-    final requiredVisits = math.min(_parseInt(_visitCount) ?? 0, 6);
+    if (_end!.isBefore(_start!)) {
+      AppToast.show(
+        context,
+        message: 'End date must be after the start date.',
+        type: AppToastType.error,
+      );
+      return;
+    }
+
+    final visitCount = _parseInt(_visitCount);
+    if (_visitCount.text.trim().isNotEmpty &&
+        (visitCount == null || visitCount < 1 || visitCount > _maxVisits)) {
+      AppToast.show(
+        context,
+        message: 'Visit count must be between 1 and $_maxVisits.',
+        type: AppToastType.error,
+      );
+      return;
+    }
+
+    final requiredVisits = math.min(visitCount ?? 0, _maxVisits);
     for (var i = 0; i < requiredVisits; i++) {
       if (_serviceDates[i] == null) {
         AppToast.show(
@@ -1965,6 +2090,8 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
         )
         .map(
           (pump) => {
+            // Sending the id keeps the pump's service history.
+            'id': ?pump.id,
             'serial_number': pump.serial.text.trim(),
             'model_number': pump.model.text.trim(),
           },
@@ -1974,13 +2101,10 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
       'client_id': _clientId,
       'title': _title.text.trim(),
       if (_poNumber.text.trim().isNotEmpty) 'po_number': _poNumber.text.trim(),
-      // On edit, always send plant_name so clearing the field clears it.
-      if (_isEdit || _plantName.text.trim().isNotEmpty)
-        'plant_name': _plantName.text.trim().isEmpty
-            ? null
-            : _plantName.text.trim(),
-      'start_date': _start!.toIso8601String().substring(0, 10),
-      'end_date': _end!.toIso8601String().substring(0, 10),
+      'plant_id': _plantId,
+      if (_nature != null) 'nature': _nature,
+      'start_date': toApiDate(_start!),
+      'end_date': toApiDate(_end!),
       if (_visitCount.text.trim().isNotEmpty)
         'visit_count': _parseInt(_visitCount),
       if (_breakdownVisitCount.text.trim().isNotEmpty)
@@ -2001,19 +2125,15 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
           .where((e) => e.isNotEmpty)
           .toList(),
       'pumps': pumps,
-      if (_nextService != null)
-        'next_service_date': _nextService!.toIso8601String().substring(0, 10),
-      if (_lastService != null)
-        'last_service_date': _lastService!.toIso8601String().substring(0, 10),
     };
 
-    for (var i = 0; i < _serviceDates.length; i++) {
-      final date = _serviceDates[i];
+    // Dates beyond the visit count are cleared so the calendar removes them.
+    for (var i = 0; i < _maxVisits; i++) {
+      final date = i < requiredVisits ? _serviceDates[i] : null;
       if (date != null) {
-        payload['service_date_${i + 1}'] = date.toIso8601String().substring(
-          0,
-          10,
-        );
+        payload['service_date_${i + 1}'] = toApiDate(date);
+      } else if (_isEdit && requiredVisits > 0) {
+        payload['service_date_${i + 1}'] = null;
       }
     }
 
@@ -2086,9 +2206,29 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
               ],
               _field('Title *', _title, hint: 'Annual Maintenance'),
               const SizedBox(height: 12),
-              _field('Client Plant', _plantName, hint: 'Pune Plant'),
+              PlantPicker(
+                clientId: _clientId,
+                value: _plantId,
+                enabled: !_loading,
+                onChanged: (p) => setState(() => _plantId = p?.id),
+              ),
+              if (_plantId == null && (_legacyPlantName ?? '').isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Old plant name on this contract: "$_legacyPlantName". Pick or add the matching plant.',
+                    style: const TextStyle(
+                      fontSize: 11,
+                      color: Color(0xFFB45309),
+                    ),
+                  ),
+                ),
               const SizedBox(height: 12),
-              _field('PO Number', _poNumber, hint: 'PO-1234'),
+              _field(
+                'PO Number (Excel register only)',
+                _poNumber,
+                hint: '4540382580',
+              ),
               const SizedBox(height: 12),
               Row(
                 children: [
@@ -2117,9 +2257,9 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
                 children: [
                   Expanded(
                     child: _field(
-                      'Visit Count',
+                      'Visit Count (1–$_maxVisits)',
                       _visitCount,
-                      hint: '12',
+                      hint: '4',
                       keyboard: TextInputType.number,
                       onChanged: (_) {
                         _recalculateCommercials();
@@ -2137,6 +2277,21 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 12),
+              AppDropdownField<String>(
+                label: 'Nature',
+                value: _nature,
+                allowNull: true,
+                nullLabel: 'Auto (from visit count)',
+                enabled: !_loading,
+                items: [
+                  for (final n in _natures) AppDropdownItem(value: n, label: n),
+                ],
+                onChanged: (v) {
+                  setState(() => _nature = v);
+                  _syncAutoServiceDates();
+                },
               ),
               const SizedBox(height: 12),
               Row(
@@ -2221,20 +2376,6 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
                 hint: 'Quarterly visit, Filter change',
                 lines: 2,
               ),
-              const SizedBox(height: 12),
-              _datePicker(
-                context,
-                'Next Service Date',
-                _nextService,
-                (v) => setState(() => _nextService = v),
-              ),
-              const SizedBox(height: 12),
-              _datePicker(
-                context,
-                'Last Service Date',
-                _lastService,
-                (v) => setState(() => _lastService = v),
-              ),
               const SizedBox(height: 20),
               BottomSafeArea(
                 child: Row(
@@ -2303,6 +2444,7 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
                   );
                   if (selected == null || !mounted) return;
                   setState(() {
+                    if (_clientId != selected.id) _plantId = null;
                     _clientId = selected.id;
                     _clientName = selected.name;
                   });
@@ -2358,7 +2500,7 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
   }
 
   Widget _serviceDatesSection() {
-    final visits = math.min(_parseInt(_visitCount) ?? 0, 6);
+    final visits = math.min(_parseInt(_visitCount) ?? 0, _maxVisits);
     if (visits <= 0 || _start == null) return const SizedBox.shrink();
 
     Widget row(int leftIndex, [int? rightIndex]) {
@@ -2394,6 +2536,11 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
         const Text(
           'Visit Dates',
           style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+        ),
+        const SizedBox(height: 2),
+        Text(
+          'Each date becomes a planned visit on the Visit Schedule. Changing a date here moves that visit.',
+          style: TextStyle(color: Theme.of(context).hintColor, fontSize: 11),
         ),
         const SizedBox(height: 8),
         Container(
@@ -2572,59 +2719,11 @@ class _AmcFormSheetState extends State<_AmcFormSheet> {
     DateTime? value,
     ValueChanged<DateTime?> onPicked,
   ) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-        ),
-        const SizedBox(height: 6),
-        InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: _loading
-              ? null
-              : () async {
-                  final picked = await showDatePicker(
-                    context: context,
-                    initialDate: value ?? DateTime.now(),
-                    firstDate: DateTime(2000),
-                    lastDate: DateTime.now().add(
-                      const Duration(days: 365 * 10),
-                    ),
-                  );
-                  if (picked != null) onPicked(picked);
-                },
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: isDark ? const Color(0xFF374151) : AppColors.gray200,
-              ),
-              borderRadius: BorderRadius.circular(12),
-              color: isDark ? const Color(0xFF0B1220) : AppColors.gray50,
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.calendar_today_outlined,
-                  size: 16,
-                  color: AppColors.gray400,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  value != null ? _formatFriendlyDate(value) : 'Select date',
-                  style: TextStyle(
-                    color: value != null ? null : AppColors.gray400,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
+    return DateInputField(
+      label: label,
+      value: value,
+      enabled: !_loading,
+      onChanged: onPicked,
     );
   }
 }
@@ -2637,10 +2736,12 @@ class _ClientChoice {
 }
 
 class _PumpEntry {
-  _PumpEntry({String serial = '', String model = ''})
+  _PumpEntry({this.id, String serial = '', String model = ''})
     : serial = TextEditingController(text: serial),
       model = TextEditingController(text: model);
 
+  /// Server id of an existing pump; null for a new one.
+  final int? id;
   final TextEditingController serial;
   final TextEditingController model;
 

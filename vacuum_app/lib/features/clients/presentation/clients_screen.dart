@@ -607,13 +607,9 @@ class _ClientCard extends StatelessWidget {
                     const SizedBox(width: 12),
                     Expanded(
                       child: _MetricTile(
-                        icon: Icons.calendar_today_outlined,
-                        label: 'Joined',
-                        value:
-                            client.joinDate != null &&
-                                client.joinDate!.length >= 10
-                            ? client.joinDate!.substring(0, 10)
-                            : '—',
+                        icon: Icons.factory_outlined,
+                        label: 'Plants',
+                        value: client.plantCount?.toString() ?? '—',
                       ),
                     ),
                   ],

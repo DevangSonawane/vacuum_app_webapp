@@ -24,13 +24,31 @@ class JobsRepository {
     return TechnicianAvailabilityResponse.fromJson(data);
   }
 
-  Future<List<Job>> fetchJobs({String status = '', int? userId}) async {
+  Future<List<Job>> fetchJobs({
+    String status = '',
+    int? userId,
+    String? visitStatus,
+    String? category,
+    int? clientId,
+    int? plantId,
+    String? amcId,
+    String? visitFrom,
+    String? visitTo,
+    int limit = 100,
+  }) async {
     final path = userId != null ? 'jobs/by-user/$userId' : 'jobs';
     final response = await _dio.get(
       path,
       queryParameters: {
-        'limit': 100,
+        'limit': limit,
         if (status.isNotEmpty && status != 'All') 'status': status,
+        if ((visitStatus ?? '').isNotEmpty) 'visit_status': visitStatus,
+        if ((category ?? '').isNotEmpty) 'category': category,
+        'client_id': ?clientId,
+        'plant_id': ?plantId,
+        if ((amcId ?? '').isNotEmpty) 'amc_id': amcId,
+        if ((visitFrom ?? '').isNotEmpty) 'visit_from': visitFrom,
+        if ((visitTo ?? '').isNotEmpty) 'visit_to': visitTo,
       },
     );
 
@@ -58,6 +76,23 @@ class JobsRepository {
   Future<void> advanceStatus(String id, String newStatus) =>
       _dio.patch('jobs/$id/status', data: {'status': newStatus});
 
+  /// Closes a visit. [pumpIds] null → all AMC pumps are recorded as
+  /// serviced; empty list → none.
+  Future<void> close(String id, {List<int>? pumpIds}) => _dio.patch(
+    'jobs/$id/status',
+    data: {'status': 'Closed', 'pump_ids': ?pumpIds},
+  );
+
+  /// Replaces the serviced-pump record of a visit (admin/manager/engineer).
+  Future<void> updateServicedPumps(
+    String id, {
+    required List<int> pumpIds,
+    String? servicedOn,
+  }) => _dio.put(
+    'jobs/$id/pumps',
+    data: {'pump_ids': pumpIds, 'serviced_on': ?servicedOn},
+  );
+
   Future<void> cancel(String id, {String? reason}) async {
     final payload = <String, dynamic>{'status': 'Cancelled'};
     if (reason != null && reason.trim().isNotEmpty) {
@@ -66,7 +101,9 @@ class JobsRepository {
     await _dio.patch('jobs/$id/status', data: payload);
   }
 
-  Future<String?> uploadImage(
+  /// Uploads one image; returns the server's file metadata
+  /// (`file_url`, `original_name`, `mime_type`, `file_size_bytes`).
+  Future<Map<String, dynamic>?> uploadImage(
     String jobId,
     String filePath,
     String filename,
@@ -83,7 +120,9 @@ class JobsRepository {
 
     final uploaded = _asList(_asMap(response.data)['data']);
     if (uploaded.isEmpty) return null;
-    return _asMap(uploaded.first)['file_url']?.toString();
+    final first = _asMap(uploaded.first);
+    if ((first['file_url'] ?? '').toString().isEmpty) return null;
+    return first;
   }
 
   Future<void> linkImage(String jobId, Map<String, dynamic> imageData) =>

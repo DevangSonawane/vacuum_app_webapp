@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
+import '../../../core/utils/api_date.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/utils/error_message.dart';
 import '../../../shared/widgets/app_button.dart';
@@ -583,10 +584,8 @@ class _Pill extends StatelessWidget {
 }
 
 String? _shortDate(String? iso) {
-  if (iso == null) return null;
-  final v = iso.trim();
-  if (v.isEmpty) return null;
-  return v.length >= 10 ? v.substring(0, 10) : v;
+  final d = apiDate(iso);
+  return d == null ? null : fmtDmy(d);
 }
 
 class _ReportsSkeleton extends StatelessWidget {

@@ -4,8 +4,10 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/constants/app_colors.dart';
+import '../../../core/utils/api_date.dart';
 import '../../../core/utils/error_message.dart';
 import '../../../shared/widgets/bottom_safe_area.dart';
 import '../../../shared/widgets/app_button.dart';
@@ -15,10 +17,12 @@ import '../../../shared/widgets/confirm_dialog.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/shimmer_box.dart';
 import '../../../shared/widgets/status_badge.dart';
+import '../../../shared/widgets/visit_status_badge.dart';
 import '../../auth/application/auth_notifier.dart';
 import '../application/jobs_notifier.dart';
 import '../domain/job.dart';
 import 'close_job_sheet.dart';
+import 'edit_visit_sheet.dart';
 
 const _pipeline = ['Raised', 'Assigned', 'In Progress', 'Closed'];
 
@@ -42,15 +46,25 @@ class _JobDetailScreenState extends ConsumerState<JobDetailScreen> {
 
   Future<void> _load() async {
     setState(() => _job = const AsyncLoading());
-    final j = await ref.read(jobsProvider.notifier).fetchDetail(widget.id);
+    final notifier = ref.read(jobsProvider.notifier);
+    final j = await notifier.fetchDetail(widget.id);
     if (!mounted) return;
-    setState(() => _job = AsyncData(j));
+    setState(() {
+      _job = j == null && notifier.lastError != null
+          ? AsyncError(notifier.lastError!, StackTrace.current)
+          : AsyncData(j);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final role = ref.watch(authProvider).valueOrNull?.user?.role ?? '';
     final canRaise = role.toLowerCase() != 'labour';
+    final isOffice = const {
+      'admin',
+      'manager',
+      'engineer',
+    }.contains(role.toLowerCase());
 
     return Scaffold(
       body: _job.when(
@@ -58,7 +72,7 @@ class _JobDetailScreenState extends ConsumerState<JobDetailScreen> {
         error: (e, _) => EmptyState(
           icon: Icons.error_outline,
           title: 'Failed to load',
-          description: friendlyErrorMessage(e),
+          description: e is String ? e : friendlyErrorMessage(e),
         ),
         data: (job) {
           if (job == null) {
@@ -90,7 +104,9 @@ class _JobDetailScreenState extends ConsumerState<JobDetailScreen> {
                         width: 40,
                         height: 40,
                         decoration: BoxDecoration(
-                          color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+                          color: Theme.of(
+                            context,
+                          ).dividerColor.withValues(alpha: 0.12),
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: const Icon(Icons.arrow_back),
@@ -128,6 +144,102 @@ class _JobDetailScreenState extends ConsumerState<JobDetailScreen> {
                 const SizedBox(height: 16),
                 _InfoGrid(job: job),
                 const SizedBox(height: 16),
+                if (isOffice &&
+                    job.status != 'Closed' &&
+                    job.status != 'Cancelled') ...[
+                  AppButton(
+                    label: 'Edit / Reschedule Visit',
+                    variant: AppButtonVariant.secondary,
+                    expanded: true,
+                    leading: const Icon(Icons.edit_calendar_outlined),
+                    onPressed: () async {
+                      final saved = await showEditVisitSheet(context, job);
+                      if (saved) await _load();
+                    },
+                  ),
+                  const SizedBox(height: 16),
+                ],
+                if ((job.remarks ?? '').isNotEmpty) ...[
+                  Text(
+                    'Remarks',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  const SizedBox(height: 8),
+                  AppCard(child: Text(job.remarks!)),
+                  const SizedBox(height: 16),
+                ],
+                if (job.amcPumps.isNotEmpty) ...[
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Pumps serviced (${job.servicedPumps.length}/${job.amcPumps.length})',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      if (isOffice && job.status == 'Closed')
+                        TextButton(
+                          onPressed: () async {
+                            final saved = await showCorrectPumpsSheet(
+                              context,
+                              job,
+                            );
+                            if (saved) await _load();
+                          },
+                          child: const Text('Correct'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  AppCard(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    child: Column(
+                      children: [
+                        for (final p in job.amcPumps)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  job.servicedPumps.containsKey(p.id)
+                                      ? Icons.check_circle
+                                      : Icons.radio_button_unchecked,
+                                  size: 18,
+                                  color: job.servicedPumps.containsKey(p.id)
+                                      ? AppColors.emerald500
+                                      : AppColors.gray400,
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Text(
+                                    p.label,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  job.servicedPumps.containsKey(p.id)
+                                      ? fmtDmy(job.servicedPumps[p.id])
+                                      : (job.status == 'Closed'
+                                            ? 'Not serviced'
+                                            : '—'),
+                                  style: TextStyle(
+                                    color: Theme.of(context).hintColor,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                ],
                 if (job.description.isNotEmpty) ...[
                   Text(
                     'Description',
@@ -323,14 +435,17 @@ class _JobDetailScreenState extends ConsumerState<JobDetailScreen> {
                                 await _openCloseSheet(context, ref, job: job);
                                 return;
                               }
-                              final ok = await ref
-                                  .read(jobsProvider.notifier)
-                                  .advanceStatus(job.id, next);
+                              final notifier = ref.read(jobsProvider.notifier);
+                              final ok = await notifier.advanceStatus(
+                                job.id,
+                                next,
+                              );
                               if (!context.mounted) return;
                               if (!ok) {
                                 AppToast.show(
                                   context,
-                                  message: 'Failed to advance',
+                                  message:
+                                      notifier.lastError ?? 'Failed to advance',
                                   type: AppToastType.error,
                                 );
                                 return;
@@ -344,8 +459,10 @@ class _JobDetailScreenState extends ConsumerState<JobDetailScreen> {
                               );
                             },
                           ),
-                          if (job.status != 'Cancelled' &&
-                              job.status != 'Closed') ...[
+                          if ((role.toLowerCase() == 'admin' ||
+                                  role.toLowerCase() == 'manager') &&
+                              (job.status == 'Raised' ||
+                                  job.status == 'Assigned')) ...[
                             const SizedBox(height: 10),
                             AppButton(
                               label: 'Cancel Visit',
@@ -388,7 +505,8 @@ class _JobDetailScreenState extends ConsumerState<JobDetailScreen> {
       builder: (ctx) => CloseJobSheet(
         jobId: job.id,
         title: job.title,
-        onClose: (files) async {
+        pumps: job.amcPumps,
+        onClose: (files, pumpIds) async {
           final confirmed = await showConfirmDialog(
             context,
             title: 'Close Job',
@@ -398,12 +516,10 @@ class _JobDetailScreenState extends ConsumerState<JobDetailScreen> {
           );
           if (!confirmed || !context.mounted) return;
 
-          final okUploads = await ref
-              .read(jobsProvider.notifier)
-              .uploadAndLinkImages(job.id, files);
-          final okStatus = await ref
-              .read(jobsProvider.notifier)
-              .advanceStatus(job.id, 'Closed');
+          final notifier = ref.read(jobsProvider.notifier);
+          final okUploads = await notifier.uploadAndLinkImages(job.id, files);
+          final uploadError = okUploads ? null : notifier.lastError;
+          final okStatus = await notifier.closeJob(job.id, pumpIds: pumpIds);
 
           if (!context.mounted) return;
           Navigator.of(ctx).pop();
@@ -411,12 +527,14 @@ class _JobDetailScreenState extends ConsumerState<JobDetailScreen> {
             context,
             message: (okUploads && okStatus)
                 ? 'Job closed'
-                : 'Failed to close job',
+                : (!okStatus
+                      ? (notifier.lastError ?? 'Failed to close job')
+                      : 'Job closed, but photos failed to upload: ${uploadError ?? ''}'),
             type: (okUploads && okStatus)
                 ? AppToastType.success
                 : AppToastType.error,
           );
-          if (okUploads && okStatus) {
+          if (okStatus) {
             await _load();
           }
         },
@@ -634,6 +752,7 @@ class _HeaderCard extends StatelessWidget {
               runSpacing: 8,
               children: [
                 StatusBadge(label: job.status),
+                VisitStatusBadge(status: job.visitStatus),
                 _HeroChip(label: job.priority),
                 if (job.category.isNotEmpty) _HeroChip(label: job.category),
               ],
@@ -654,48 +773,106 @@ class _InfoGrid extends StatelessWidget {
     final width = MediaQuery.sizeOf(context).width;
     final cols = width >= 600 ? 2 : 1;
 
-    final items = <({String label, String value, IconData icon})>[
-      (
-        label: 'Client',
-        value: job.clientName.isNotEmpty ? job.clientName : '—',
-        icon: Icons.groups_outlined,
-      ),
-      if ((job.amcPlantName ?? '').isNotEmpty)
-        (
-          label: 'Plant',
-          value: job.amcPlantName!,
-          icon: Icons.factory_outlined,
-        ),
-      (
-        label: 'Technician',
-        value: job.technicianDisplayName.isNotEmpty
-            ? job.technicianDisplayName
-            : '—',
-        icon: Icons.engineering_outlined,
-      ),
-      (
-        label: 'Amount',
-        value: '₹${job.amount.toStringAsFixed(0)}',
-        icon: Icons.currency_rupee,
-      ),
-      (
-        label: 'Raised',
-        value: _shortDate(job.raisedDate),
-        icon: Icons.calendar_today_outlined,
-      ),
-      (
-        label: job.startDate != null || job.endDate != null
-            ? 'Visit Window'
-            : 'Scheduled',
-        value: _jobScheduleText(job),
-        icon: Icons.event_outlined,
-      ),
-      (
-        label: 'Closed',
-        value: _shortDate(job.closedDate),
-        icon: Icons.check_circle_outline,
-      ),
-    ];
+    final phone = (job.contactPhone ?? '').trim();
+    final items =
+        <({String label, String value, IconData icon, VoidCallback? onTap})>[
+          (
+            label: 'Client',
+            value: job.clientName.isNotEmpty ? job.clientName : '—',
+            icon: Icons.groups_outlined,
+            onTap: null,
+          ),
+          if (job.displayPlantName.isNotEmpty)
+            (
+              label: 'Plant',
+              value: job.displayPlantName,
+              icon: Icons.factory_outlined,
+              onTap: null,
+            ),
+          (
+            label: 'Plant Location',
+            value: (job.plantLocation ?? '').isNotEmpty
+                ? job.plantLocation!
+                : '—',
+            icon: Icons.location_on_outlined,
+            onTap: null,
+          ),
+          (
+            label: 'Client User Name',
+            value: (job.contactPerson ?? '').isNotEmpty
+                ? job.contactPerson!
+                : '—',
+            icon: Icons.person_outline,
+            onTap: null,
+          ),
+          (
+            label: phone.isEmpty ? 'Contact No.' : 'Contact No. (tap to call)',
+            value: phone.isEmpty ? '—' : phone,
+            icon: Icons.phone_outlined,
+            onTap: phone.isEmpty
+                ? null
+                : () => launchUrl(Uri(scheme: 'tel', path: phone)),
+          ),
+          (
+            label: 'Visit Type',
+            value: job.category.isEmpty ? '—' : job.category,
+            icon: Icons.category_outlined,
+            onTap: null,
+          ),
+          if ((job.amcId ?? '').isNotEmpty)
+            (
+              label: 'AMC',
+              value: job.amcVisitNo != null
+                  ? '${job.amcId} · Visit ${job.amcVisitNo}'
+                  : job.amcId!,
+              icon: Icons.verified_user_outlined,
+              onTap: null,
+            ),
+          (
+            label: 'Technician',
+            value: job.technicianDisplayName.isNotEmpty
+                ? job.technicianDisplayName
+                : '—',
+            icon: Icons.engineering_outlined,
+            onTap: null,
+          ),
+          (
+            label: 'Amount',
+            value: '₹${job.amount.toStringAsFixed(0)}',
+            icon: Icons.currency_rupee,
+            onTap: null,
+          ),
+          (
+            label: 'Raised',
+            value: _shortDate(job.raisedDate),
+            icon: Icons.calendar_today_outlined,
+            onTap: null,
+          ),
+          (
+            label:
+                job.scheduledDate == null &&
+                    (job.startDate != null || job.endDate != null)
+                ? 'Visit Window'
+                : 'Visit Date',
+            value: _jobScheduleText(job),
+            icon: Icons.event_outlined,
+            onTap: null,
+          ),
+          if (job.originalVisitDay != null &&
+              job.originalVisitDay != job.visitDay)
+            (
+              label: 'Originally Planned',
+              value: fmtDmy(job.originalVisitDay),
+              icon: Icons.history,
+              onTap: null,
+            ),
+          (
+            label: 'Closed',
+            value: _shortDate(job.closedDate),
+            icon: Icons.check_circle_outline,
+            onTap: null,
+          ),
+        ];
 
     return GridView.builder(
       shrinkWrap: true,
@@ -707,53 +884,62 @@ class _InfoGrid extends StatelessWidget {
         childAspectRatio: cols == 1 ? 5.0 : 4.4,
       ),
       itemCount: items.length,
-      itemBuilder: (context, i) => Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: Theme.of(context).brightness == Brightness.dark
-              ? const Color(0xFF111827)
-              : AppColors.gray50,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+      itemBuilder: (context, i) => InkWell(
+        onTap: items[i].onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Theme.of(context).brightness == Brightness.dark
+                ? const Color(0xFF111827)
+                : AppColors.gray50,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+            ),
           ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(12),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: Theme.of(context).dividerColor.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(items[i].icon, size: 18, color: AppColors.blue600),
               ),
-              child: Icon(items[i].icon, size: 18, color: AppColors.blue600),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    items[i].label.toUpperCase(),
-                    style: TextStyle(
-                      color: Theme.of(context).hintColor,
-                      fontSize: 10,
-                      fontWeight: FontWeight.w700,
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(
+                      items[i].label.toUpperCase(),
+                      style: TextStyle(
+                        color: Theme.of(context).hintColor,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    items[i].value,
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
-                    style: const TextStyle(fontWeight: FontWeight.w800),
-                  ),
-                ],
+                    const SizedBox(height: 4),
+                    Text(
+                      items[i].value,
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        color: items[i].onTap != null
+                            ? AppColors.blue600
+                            : null,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -809,19 +995,16 @@ class _Stepper extends StatelessWidget {
   }
 }
 
-String _shortDate(String? value) {
-  final v = (value ?? '').trim();
-  if (v.isEmpty) return '—';
-  return v.length >= 10 ? v.substring(0, 10) : v;
-}
+String _shortDate(String? value) => fmtApiDate(value);
 
 String _jobScheduleText(Job job) {
-  final start = job.startDate == null ? '' : _shortDate(job.startDate);
-  final end = job.endDate == null ? '' : _shortDate(job.endDate);
-  if (start != '—' && end != '—') return '$start → $end';
-  if (start != '—') return start;
-  if (end != '—') return end;
-  return _shortDate(job.scheduledDate);
+  if (job.scheduledDay != null) return fmtDmy(job.scheduledDay);
+  final start = job.startDay;
+  final end = job.endDay;
+  if (start != null && end != null && start != end) {
+    return '${fmtDmy(start)} → ${fmtDmy(end)}';
+  }
+  return fmtDmy(start ?? end);
 }
 
 class _HeroChip extends StatelessWidget {

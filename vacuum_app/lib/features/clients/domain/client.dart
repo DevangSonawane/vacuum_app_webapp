@@ -12,6 +12,7 @@ class Client {
     required this.contractValue,
     required this.joinDate,
     this.stats,
+    this.plantCount,
   });
 
   final int id;
@@ -27,6 +28,7 @@ class Client {
   final num contractValue;
   final String? joinDate;
   final ClientStats? stats;
+  final int? plantCount; // json: plant_count (list endpoint)
 
   static Client fromJson(Map<String, dynamic> json) {
     String s(Object? v) => v == null ? '' : v.toString();
@@ -47,6 +49,9 @@ class Client {
       status: rawStatus.isEmpty ? 'Active' : rawStatus,
       contractValue: n(json['contract_value']),
       joinDate: json['join_date']?.toString(),
+      plantCount:
+          (json['plant_count'] as num?)?.toInt() ??
+          int.tryParse('${json['plant_count'] ?? ''}'),
       stats: json['stats'] != null
           ? ClientStats.fromJson(_asMap(json['stats']))
           : null,

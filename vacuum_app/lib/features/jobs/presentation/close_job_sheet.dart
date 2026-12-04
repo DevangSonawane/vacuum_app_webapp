@@ -7,6 +7,7 @@ import '../../../core/constants/app_colors.dart';
 import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/app_card.dart';
 import '../../../shared/widgets/bottom_safe_area.dart';
+import '../domain/job.dart';
 
 class CloseJobSheet extends StatefulWidget {
   const CloseJobSheet({
@@ -14,11 +15,21 @@ class CloseJobSheet extends StatefulWidget {
     required this.jobId,
     required this.title,
     required this.onClose,
+    this.pumps = const [],
   });
 
   final String jobId;
   final String title;
-  final Future<void> Function(List<({String path, String name})> files) onClose;
+
+  /// The AMC's pumps. When not empty a checklist is shown (all ticked).
+  final List<JobAmcPump> pumps;
+
+  /// [pumpIds] is null when the visit has no AMC pumps.
+  final Future<void> Function(
+    List<({String path, String name})> files,
+    List<int>? pumpIds,
+  )
+  onClose;
 
   @override
   State<CloseJobSheet> createState() => _CloseJobSheetState();
@@ -27,6 +38,7 @@ class CloseJobSheet extends StatefulWidget {
 class _CloseJobSheetState extends State<CloseJobSheet> {
   final _picker = ImagePicker();
   final List<XFile> _files = [];
+  late final Set<int> _pumpIds = {for (final p in widget.pumps) p.id};
   bool _loading = false;
 
   Future<void> _pick() async {
@@ -46,7 +58,7 @@ class _CloseJobSheetState extends State<CloseJobSheet> {
     setState(() => _loading = true);
     await widget.onClose([
       for (final f in _files) (path: f.path, name: f.name),
-    ]);
+    ], widget.pumps.isEmpty ? null : _pumpIds.toList());
     if (!mounted) return;
     setState(() => _loading = false);
   }
@@ -214,6 +226,73 @@ class _CloseJobSheetState extends State<CloseJobSheet> {
                 'No photos selected',
                 style: TextStyle(color: Theme.of(context).hintColor),
               ),
+            if (widget.pumps.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Pumps serviced (${_pumpIds.length}/${widget.pumps.length})',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: _loading
+                        ? null
+                        : () => setState(() {
+                            if (_pumpIds.length == widget.pumps.length) {
+                              _pumpIds.clear();
+                            } else {
+                              _pumpIds.addAll(widget.pumps.map((p) => p.id));
+                            }
+                          }),
+                    child: Text(
+                      _pumpIds.length == widget.pumps.length
+                          ? 'Untick all'
+                          : 'Tick all',
+                    ),
+                  ),
+                ],
+              ),
+              Text(
+                'Untick any pump that was not serviced on this visit.',
+                style: TextStyle(
+                  color: Theme.of(context).hintColor,
+                  fontSize: 12,
+                ),
+              ),
+              const SizedBox(height: 6),
+              AppCard(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Column(
+                  children: [
+                    for (final p in widget.pumps)
+                      CheckboxListTile(
+                        dense: true,
+                        value: _pumpIds.contains(p.id),
+                        title: Text(
+                          p.serialNumber.isEmpty
+                              ? 'Pump #${p.id}'
+                              : p.serialNumber,
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: p.modelNumber.isEmpty
+                            ? null
+                            : Text(p.modelNumber),
+                        onChanged: _loading
+                            ? null
+                            : (v) => setState(() {
+                                if (v == true) {
+                                  _pumpIds.add(p.id);
+                                } else {
+                                  _pumpIds.remove(p.id);
+                                }
+                              }),
+                      ),
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 20),
             BottomSafeArea(
               child: Row(

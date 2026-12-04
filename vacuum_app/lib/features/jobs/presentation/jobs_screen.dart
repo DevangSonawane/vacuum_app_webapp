@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../../core/constants/app_colors.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/utils/api_date.dart';
 import '../../../core/utils/error_message.dart';
 import '../../../shared/widgets/app_button.dart';
 import '../../../shared/widgets/app_card.dart';
@@ -20,7 +21,9 @@ import '../../../shared/widgets/bottom_safe_area.dart';
 import '../../../shared/widgets/confirm_dialog.dart';
 import '../../../shared/widgets/empty_state.dart';
 import '../../../shared/widgets/shimmer_box.dart';
+import '../../../shared/widgets/date_input_field.dart';
 import '../../../shared/widgets/status_badge.dart';
+import '../../../shared/widgets/visit_status_badge.dart';
 import '../../auth/application/auth_notifier.dart';
 import '../../amc/data/amc_repository.dart';
 import '../../amc/domain/amc_contract.dart';
@@ -30,23 +33,14 @@ import '../../technicians/data/technicians_repository.dart';
 import '../../technicians/domain/technician.dart';
 import '../application/jobs_notifier.dart';
 import '../domain/job.dart';
+import '../../plants/domain/plant.dart';
+import '../../plants/presentation/plant_picker.dart';
 import 'close_job_sheet.dart';
+import 'visit_constants.dart';
 
 const _statuses = ['Raised', 'Assigned', 'In Progress', 'Closed', 'Cancelled'];
 const _priorities = ['Low', 'Medium', 'High', 'Critical'];
-const _categories = [
-  'Service',
-  'AMC Visit',
-  'Breakdown',
-  'Installation & Commissioning',
-  'Inspection',
-  'Workshop',
-  'Trial',
-  'Office',
-  'Office Visit',
-  'Vendor Visit',
-  'Trial Pump Installation',
-];
+const _categories = kVisitCategories;
 
 const _statusBorderColor = <String, Color>{
   'Raised': AppColors.purple500,
@@ -409,9 +403,7 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
       if (!mounted) return false;
       AppToast.show(
         context,
-        message: e.response?.data is Map
-            ? (e.response?.data['message']?.toString() ?? 'Export failed')
-            : 'Export failed',
+        message: friendlyErrorMessage(e, fallback: 'Export failed'),
         type: AppToastType.error,
       );
       return false;
@@ -498,7 +490,7 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
                               ),
                             if (canRaise)
                               AppButton(
-                                label: '+ Raise Job',
+                                label: '+ Schedule Visit',
                                 size: AppButtonSize.sm,
                                 onPressed: () => context.push('/jobs/new'),
                               ),
@@ -551,12 +543,21 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
                       onChanged: (s) =>
                           ref.read(jobsProvider.notifier).setFilter(s),
                     ),
+                    const SizedBox(height: 10),
+                    _VisitStatusFilter(
+                      value: data.visitStatusFilter,
+                      onChanged: (v) => ref
+                          .read(jobsProvider.notifier)
+                          .setVisitStatusFilter(v),
+                    ),
                     const SizedBox(height: 16),
                     if (data.items.isEmpty)
-                      const EmptyState(
+                      EmptyState(
                         icon: Icons.work_outline,
                         title: 'No work orders',
-                        description: 'Raise a new job or adjust the filter.',
+                        description: data.visitStatusFilter == 'All'
+                            ? 'Schedule a new visit or adjust the filter.'
+                            : 'No ${data.visitStatusFilter.toLowerCase()} visits. Try another filter.',
                       )
                     else if (data.statusFilter == 'All')
                       _KanbanAllView(
@@ -609,13 +610,14 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
       await _openCloseSheet(context, ref, jobId: job.id, title: job.title);
       return;
     }
-    final ok = await ref
-        .read(jobsProvider.notifier)
-        .advanceStatus(job.id, next);
+    final notifier = ref.read(jobsProvider.notifier);
+    final ok = await notifier.advanceStatus(job.id, next);
     if (!context.mounted) return;
     AppToast.show(
       context,
-      message: ok ? 'Moved to $next' : 'Failed to advance',
+      message: ok
+          ? 'Moved to $next'
+          : (notifier.lastError ?? 'Failed to advance'),
       type: ok ? AppToastType.success : AppToastType.error,
     );
   }
@@ -652,11 +654,14 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
     );
     if (!confirmed || !context.mounted) return;
 
-    final ok = await ref.read(jobsProvider.notifier).deleteJob(job.id);
+    final notifier = ref.read(jobsProvider.notifier);
+    final ok = await notifier.deleteJob(job.id);
     if (!context.mounted) return;
     AppToast.show(
       context,
-      message: ok ? 'Job deleted' : 'Failed to delete job',
+      message: ok
+          ? 'Job deleted'
+          : (notifier.lastError ?? 'Failed to delete job'),
       type: ok ? AppToastType.success : AppToastType.error,
     );
   }
@@ -675,10 +680,10 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
       );
       return;
     }
-    if (job.status == 'Closed' || job.status == 'Cancelled') {
+    if (job.status != 'Raised' && job.status != 'Assigned') {
       AppToast.show(
         context,
-        message: 'This visit cannot be cancelled.',
+        message: 'Only Raised or Assigned visits can be cancelled.',
         type: AppToastType.error,
       );
       return;
@@ -698,13 +703,14 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
     );
     if (reason == null || !context.mounted) return;
 
-    final ok = await ref
-        .read(jobsProvider.notifier)
-        .cancelJob(job.id, reason: reason);
+    final notifier = ref.read(jobsProvider.notifier);
+    final ok = await notifier.cancelJob(job.id, reason: reason);
     if (!context.mounted) return;
     AppToast.show(
       context,
-      message: ok ? 'Visit cancelled' : 'Failed to cancel visit',
+      message: ok
+          ? 'Visit cancelled'
+          : (notifier.lastError ?? 'Failed to cancel visit'),
       type: ok ? AppToastType.success : AppToastType.error,
     );
   }
@@ -715,6 +721,18 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
     required String jobId,
     required String title,
   }) async {
+    // The list doesn't carry amc_pumps; load the visit for the checklist.
+    final notifier = ref.read(jobsProvider.notifier);
+    final detail = await notifier.fetchDetail(jobId);
+    if (!context.mounted) return;
+    if (detail == null) {
+      AppToast.show(
+        context,
+        message: notifier.lastError ?? 'Could not load the visit.',
+        type: AppToastType.error,
+      );
+      return;
+    }
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -723,7 +741,8 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
       builder: (ctx) => CloseJobSheet(
         jobId: jobId,
         title: title,
-        onClose: (files) async {
+        pumps: detail.amcPumps,
+        onClose: (files, pumpIds) async {
           final confirmed = await showConfirmDialog(
             context,
             title: 'Close Job',
@@ -733,12 +752,9 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
           );
           if (!confirmed || !context.mounted) return;
 
-          final okUploads = await ref
-              .read(jobsProvider.notifier)
-              .uploadAndLinkImages(jobId, files);
-          final okStatus = await ref
-              .read(jobsProvider.notifier)
-              .advanceStatus(jobId, 'Closed');
+          final okUploads = await notifier.uploadAndLinkImages(jobId, files);
+          final uploadError = okUploads ? null : notifier.lastError;
+          final okStatus = await notifier.closeJob(jobId, pumpIds: pumpIds);
 
           if (!context.mounted) return;
           Navigator.of(ctx).pop();
@@ -746,7 +762,9 @@ class _JobsScreenState extends ConsumerState<JobsScreen> {
             context,
             message: (okUploads && okStatus)
                 ? 'Job closed'
-                : 'Failed to close job',
+                : (!okStatus
+                      ? (notifier.lastError ?? 'Failed to close job')
+                      : 'Job closed, but photos failed to upload: ${uploadError ?? ''}'),
             type: (okUploads && okStatus)
                 ? AppToastType.success
                 : AppToastType.error,
@@ -775,12 +793,15 @@ class JobCreateScreen extends ConsumerWidget {
       asSheet: false,
       dio: ref.read(dioProvider),
       onSubmit: (payload) async {
-        final ok = await ref.read(jobsProvider.notifier).create(payload);
+        final notifier = ref.read(jobsProvider.notifier);
+        final ok = await notifier.create(payload);
         if (!context.mounted) return;
         if (ok) close();
         AppToast.show(
           context,
-          message: ok ? 'Work order raised!' : 'Operation failed',
+          message: ok
+              ? 'Visit scheduled!'
+              : (notifier.lastError ?? 'Operation failed'),
           type: ok ? AppToastType.success : AppToastType.error,
         );
       },
@@ -849,6 +870,66 @@ class _CancelVisitDialogState extends State<_CancelVisitDialog> {
           child: Text(widget.confirmLabel),
         ),
       ],
+    );
+  }
+}
+
+/// Chip row for `visit_status`, coloured like the visit status badges.
+class _VisitStatusFilter extends StatelessWidget {
+  const _VisitStatusFilter({required this.value, required this.onChanged});
+
+  final String value;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Text(
+              'Visit status',
+              style: TextStyle(
+                color: Theme.of(context).hintColor,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          for (final v in ['All', ...kVisitStatuses])
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: _visitChip(context, v),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _visitChip(BuildContext context, String v) {
+    final selected = value == v;
+    final colors = v == 'All'
+        ? (AppColors.gray200, AppColors.gray700)
+        : VisitStatusBadge.colorsFor(v);
+    return ChoiceChip(
+      label: Text(v),
+      selected: selected,
+      showCheckmark: false,
+      visualDensity: VisualDensity.compact,
+      selectedColor: colors.$1,
+      side: BorderSide(
+        color: selected
+            ? colors.$2
+            : Theme.of(context).dividerColor.withValues(alpha: 0.2),
+      ),
+      labelStyle: TextStyle(
+        fontSize: 12,
+        fontWeight: FontWeight.w700,
+        color: selected ? colors.$2 : null,
+      ),
+      onSelected: (_) => onChanged(v),
     );
   }
 }
@@ -1205,6 +1286,8 @@ class _JobCardVertical extends StatelessWidget {
                       ],
                     ),
                     const SizedBox(height: 6),
+                    VisitStatusBadge(status: job.visitStatus),
+                    const SizedBox(height: 6),
                     StatusBadge(label: job.priority),
                   ],
                 ),
@@ -1213,8 +1296,23 @@ class _JobCardVertical extends StatelessWidget {
             const SizedBox(height: 10),
             _MetaRow(
               icon: Icons.groups_outlined,
-              text: job.clientDisplayName.isNotEmpty ? job.clientDisplayName : '—',
+              text: job.clientDisplayName.isNotEmpty
+                  ? job.clientDisplayName
+                  : '—',
             ),
+            if ((job.plantLocation ?? '').isNotEmpty)
+              _MetaRow(
+                icon: Icons.location_on_outlined,
+                text: job.plantLocation!,
+              ),
+            if ((job.contactPerson ?? '').isNotEmpty)
+              _MetaRow(
+                icon: Icons.person_outline,
+                text: [
+                  job.contactPerson!,
+                  if ((job.contactPhone ?? '').isNotEmpty) job.contactPhone!,
+                ].join(' · '),
+              ),
             _MetaRow(
               icon: Icons.engineering_outlined,
               text: job.technicianDisplayName.isNotEmpty
@@ -1299,7 +1397,9 @@ class _JobCardHorizontal extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    job.clientDisplayName.isNotEmpty ? job.clientDisplayName : '—',
+                    job.clientDisplayName.isNotEmpty
+                        ? job.clientDisplayName
+                        : '—',
                     overflow: TextOverflow.ellipsis,
                     maxLines: 1,
                     style: TextStyle(
@@ -1312,6 +1412,7 @@ class _JobCardHorizontal extends StatelessWidget {
                     spacing: 6,
                     runSpacing: 6,
                     children: [
+                      VisitStatusBadge(status: job.visitStatus),
                       StatusBadge(label: job.priority),
                       if (job.category.isNotEmpty)
                         Container(
@@ -1523,20 +1624,15 @@ class _StatPill extends StatelessWidget {
   }
 }
 
-String? _shortDate(String? iso) {
-  if (iso == null) return null;
-  final v = iso.trim();
-  if (v.isEmpty) return null;
-  return v.length >= 10 ? v.substring(0, 10) : v;
-}
-
 String? _jobScheduleText(Job job) {
-  final start = _shortDate(job.startDate);
-  final end = _shortDate(job.endDate);
-  if (start != null && end != null) return '$start → $end';
-  if (start != null) return start;
-  if (end != null) return end;
-  return _shortDate(job.scheduledDate);
+  if (job.scheduledDay != null) return fmtDmy(job.scheduledDay);
+  final start = job.startDay;
+  final end = job.endDay;
+  if (start != null && end != null && start != end) {
+    return '${fmtDmy(start)} → ${fmtDmy(end)}';
+  }
+  final d = start ?? end;
+  return d == null ? null : fmtDmy(d);
 }
 
 class _RaiseJobSheet extends StatefulWidget {
@@ -1558,6 +1654,13 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
   final _title = TextEditingController();
   final _amount = TextEditingController();
   final _description = TextEditingController();
+  final _location = TextEditingController();
+  final _contact = TextEditingController();
+  final _phone = TextEditingController();
+  final _remarks = TextEditingController();
+  int? _plantId;
+  String _visitStatus = 'Planned';
+  Set<String> _invalid = {};
 
   bool _loading = false;
   String _dateMode = 'single';
@@ -1587,6 +1690,10 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
     _title.dispose();
     _amount.dispose();
     _description.dispose();
+    _location.dispose();
+    _contact.dispose();
+    _phone.dispose();
+    _remarks.dispose();
     super.dispose();
   }
 
@@ -1611,7 +1718,45 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
     return dates;
   }
 
-  static String _dateKey(DateTime date) => date.toIso8601String().substring(0, 10);
+  static String _dateKey(DateTime date) => toApiDate(date);
+
+  /// Fills location / contact from the plant (still editable).
+  void _applyPlant(Plant? p) {
+    setState(() {
+      _plantId = p?.id;
+      if (p == null) return;
+      if ((p.location ?? '').isNotEmpty) _location.text = p.location!;
+      if ((p.contactPerson ?? '').isNotEmpty) _contact.text = p.contactPerson!;
+      if ((p.contactPhone ?? '').isNotEmpty) _phone.text = p.contactPhone!;
+      _invalid = {};
+    });
+  }
+
+  void _onAmcSelected(String? id) {
+    setState(() => _amcId = id);
+    if (id == null) return;
+    AmcContract? amc;
+    for (final a in _amcContracts) {
+      if (a.id == id) amc = a;
+    }
+    if (amc == null) return;
+    setState(() {
+      if (_clientId != amc!.clientId) {
+        _clientId = amc.clientId;
+        if (!_clients.any((c) => c.id == amc!.clientId)) {
+          _clients = [..._clients, (id: amc.clientId, name: amc.clientName)];
+        }
+      }
+      if (amc.plantId != null) _plantId = amc.plantId;
+      if ((amc.plantLocation ?? '').isNotEmpty) {
+        _location.text = amc.plantLocation!;
+      }
+      if ((amc.contactPerson ?? '').isNotEmpty) {
+        _contact.text = amc.contactPerson!;
+      }
+      if ((amc.contactPhone ?? '').isNotEmpty) _phone.text = amc.contactPhone!;
+    });
+  }
 
   String _formatAvailabilityMessage(
     String date,
@@ -1677,7 +1822,6 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
         for (final t in techs) (id: t.id, name: t.name, phone: t.phone),
       ];
       _amcContracts = amcContracts;
-      if (_clients.isNotEmpty) _clientId ??= _clients.first.id;
     } catch (_) {
       // ignore - will show empty dropdown
     } finally {
@@ -1698,14 +1842,23 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
 
   Future<void> _submit() async {
     if (_loading) return;
-    if (_title.text.trim().isEmpty || _clientId == null) {
+    final missing = <String>{
+      if (_title.text.trim().isEmpty) 'title',
+      if (_clientId == null) 'client_id',
+      if (_location.text.trim().isEmpty) 'plant_location',
+      if (_contact.text.trim().isEmpty) 'contact_person',
+    };
+    if (missing.isNotEmpty) {
+      setState(() => _invalid = missing);
       AppToast.show(
         context,
-        message: 'Job title and client are required.',
+        message:
+            'Title, client, plant location and client user name are required.',
         type: AppToastType.error,
       );
       return;
     }
+    setState(() => _invalid = {});
 
     if (_dateMode == 'range') {
       if (_startDate == null || _endDate == null) {
@@ -1760,6 +1913,12 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
         'client_id': _clientId,
         'priority': _priority,
         'category': _category,
+        'visit_status': _visitStatus,
+        'plant_id': ?_plantId,
+        'plant_location': _location.text.trim(),
+        'contact_person': _contact.text.trim(),
+        if (_phone.text.trim().isNotEmpty) 'contact_phone': _phone.text.trim(),
+        if (_remarks.text.trim().isNotEmpty) 'remarks': _remarks.text.trim(),
         if (_techIds.isNotEmpty) 'technician_ids': _techIds,
         if (_amcId != null && _amcId!.trim().isNotEmpty) 'amc_id': _amcId,
         if (_description.text.trim().isNotEmpty)
@@ -1834,7 +1993,7 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
                     icon: const Icon(Icons.arrow_back),
                   ),
                   Text(
-                    'Raise Work Order',
+                    'Schedule Visit',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                 ],
@@ -1842,7 +2001,7 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
               const SizedBox(height: 8),
             ] else ...[
               Text(
-                'Raise Work Order',
+                'Schedule Visit',
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 16),
@@ -1850,7 +2009,12 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
             if (_fetching)
               const AppCard(child: ShimmerBox(height: 120))
             else ...[
-              _field('Job Title *', _title, hint: 'Routine inspection'),
+              _field(
+                'Title *',
+                _title,
+                hint: 'Breakdown — vacuum pump noise',
+                error: _invalid.contains('title'),
+              ),
               const SizedBox(height: 12),
               _searchableClientDropdown(
                 label: 'Client *',
@@ -1861,9 +2025,57 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
                   if (_clientId != v) {
                     setState(() {
                       _clientId = v;
+                      _plantId = null;
+                      _location.clear();
+                      _contact.clear();
+                      _phone.clear();
+                      final amc = _amcContracts
+                          .where((a) => a.id == _amcId)
+                          .firstOrNull;
+                      if (amc != null && amc.clientId != v) _amcId = null;
                     });
                   }
                 },
+              ),
+              const SizedBox(height: 12),
+              PlantPicker(
+                clientId: _clientId,
+                value: _plantId,
+                enabled: !_loading,
+                label: 'Plant',
+                allowNone: true,
+                onChanged: _applyPlant,
+              ),
+              const SizedBox(height: 4),
+              _field(
+                'Plant Location *',
+                _location,
+                hint: 'Plot 12, MIDC Kurkumbh',
+                lines: 2,
+                error: _invalid.contains('plant_location'),
+              ),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: _field(
+                      'Client User Name *',
+                      _contact,
+                      hint: 'Contact person',
+                      error: _invalid.contains('contact_person'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _field(
+                      'Contact No.',
+                      _phone,
+                      hint: '98765 43210',
+                      keyboard: TextInputType.phone,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
               _multiTechnicianPicker(
@@ -1892,7 +2104,7 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: _dropdown(
-                      label: 'Category',
+                      label: 'Visit Type',
                       value: _category,
                       items: _categories,
                       onChanged: (v) =>
@@ -1900,6 +2112,14 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
                     ),
                   ),
                 ],
+              ),
+              const SizedBox(height: 12),
+              _dropdown(
+                label: 'Visit Status',
+                value: _visitStatus,
+                items: kVisitStatuses,
+                onChanged: (v) =>
+                    setState(() => _visitStatus = v ?? _visitStatus),
               ),
               const SizedBox(height: 12),
               _dateModeToggle(),
@@ -1926,12 +2146,24 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
                 label: 'Linked AMC Contract (optional)',
                 value: _amcId,
                 items: visibleAmcContracts,
-                onChanged: (v) => setState(() => _amcId = v),
+                onChanged: _onAmcSelected,
               ),
+              if (_category == 'AMC Visit' && _amcId != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  'Planned AMC visits are created automatically from the AMC calendar. Only add one here for an extra visit outside the plan.',
+                  style: TextStyle(
+                    color: Theme.of(context).hintColor,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
               if (selectedAmc != null) ...[
                 const SizedBox(height: 8),
                 _amcBadgeStrip(selectedAmc),
               ],
+              const SizedBox(height: 12),
+              _field('Remarks', _remarks, hint: 'Pump 5950 noisy', lines: 2),
               const SizedBox(height: 12),
               _field('Description', _description, hint: 'Notes…', lines: 3),
               const SizedBox(height: 20),
@@ -1949,7 +2181,7 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: AppButton(
-                        label: 'Raise Work Order',
+                        label: 'Schedule Visit',
                         expanded: true,
                         loading: _loading,
                         onPressed: _loading ? null : _submit,
@@ -1981,6 +2213,7 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
     String? hint,
     TextInputType? keyboard,
     int lines = 1,
+    bool error = false,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1995,7 +2228,10 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
           enabled: !_loading,
           keyboardType: keyboard,
           maxLines: lines,
-          decoration: InputDecoration(hintText: hint),
+          decoration: InputDecoration(
+            hintText: hint,
+            errorText: error ? 'Required' : null,
+          ),
         ),
       ],
     );
@@ -2116,7 +2352,7 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
           ),
         chip(a.status, bg: statusBg, fg: statusFg),
         if ((a.endDate ?? '').trim().isNotEmpty)
-          chip('Expires: ${_shortDate(a.endDate!)}', fg: AppColors.gray500),
+          chip('Expires: ${fmtApiDate(a.endDate)}', fg: AppColors.gray500),
       ],
     );
   }
@@ -2129,8 +2365,6 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
         : ' — $clientName${plant.isEmpty ? '' : ' (Plant: $plant)'}';
     return '${a.id} — ${a.title}$client';
   }
-
-  static String _shortDate(String v) => v.length >= 10 ? v.substring(0, 10) : v;
 
   Widget _dateModeToggle() {
     return Column(
@@ -2214,64 +2448,11 @@ class _RaiseJobSheetState extends State<_RaiseJobSheet> {
     required ValueChanged<DateTime?> onPicked,
     String hint = 'Select date',
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(
-          label,
-          style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
-        ),
-        const SizedBox(height: 6),
-        InkWell(
-          borderRadius: BorderRadius.circular(12),
-          onTap: _loading
-              ? null
-              : () async {
-                  final picked = await showDatePicker(
-                    context: context,
-                    initialDate: value ?? DateTime.now(),
-                    firstDate: DateTime(2000),
-                    lastDate: DateTime.now().add(const Duration(days: 365 * 5)),
-                  );
-                  if (picked != null) onPicked(picked);
-                },
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-            decoration: BoxDecoration(
-              border: Border.all(
-                color: isDark ? const Color(0xFF374151) : AppColors.gray200,
-              ),
-              borderRadius: BorderRadius.circular(12),
-              color: isDark ? const Color(0xFF0B1220) : AppColors.gray50,
-            ),
-            child: Row(
-              children: [
-                const Icon(
-                  Icons.calendar_today_outlined,
-                  size: 16,
-                  color: AppColors.gray400,
-                ),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    value != null
-                        ? value.toIso8601String().substring(0, 10)
-                        : hint,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    softWrap: false,
-                    style: TextStyle(
-                      color: value != null ? null : AppColors.gray400,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ],
+    return DateInputField(
+      label: label,
+      value: value,
+      enabled: !_loading,
+      onChanged: onPicked,
     );
   }
 }

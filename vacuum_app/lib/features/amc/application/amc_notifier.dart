@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../../core/utils/error_message.dart';
 import '../data/amc_repository.dart';
 import '../domain/amc_contract.dart';
 
@@ -42,6 +43,12 @@ final amcProvider = AsyncNotifierProvider<AmcNotifier, AmcState>(
 
 class AmcNotifier extends AsyncNotifier<AmcState> {
   AmcRepository get _repo => ref.read(amcRepositoryProvider);
+
+  /// User-facing message of the last failed action.
+  String? lastError;
+
+  /// `visit_sync` from the last successful update, if the server sent one.
+  VisitSync? lastVisitSync;
 
   @override
   Future<AmcState> build() async {
@@ -106,10 +113,11 @@ class AmcNotifier extends AsyncNotifier<AmcState> {
 
   Future<bool> updateContract(String id, Map<String, dynamic> payload) async {
     try {
-      await _repo.update(id, payload);
+      lastVisitSync = await _repo.update(id, payload);
       await refresh();
       return true;
-    } catch (_) {
+    } catch (e) {
+      lastError = friendlyErrorMessage(e);
       return false;
     }
   }
@@ -119,7 +127,8 @@ class AmcNotifier extends AsyncNotifier<AmcState> {
       await _repo.delete(id);
       await refresh();
       return true;
-    } catch (_) {
+    } catch (e) {
+      lastError = friendlyErrorMessage(e);
       return false;
     }
   }
@@ -143,6 +152,9 @@ class AmcNotifier extends AsyncNotifier<AmcState> {
         contract.status,
         contract.poNumber ?? '',
         contract.plantName ?? '',
+        contract.plantLocation ?? '',
+        contract.region ?? '',
+        contract.nature ?? '',
         contract.createdByName ?? '',
         contract.startDate ?? '',
         contract.endDate ?? '',

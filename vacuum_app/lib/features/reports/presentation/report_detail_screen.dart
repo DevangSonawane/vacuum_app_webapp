@@ -9,6 +9,7 @@ import 'package:open_file/open_file.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../core/utils/api_date.dart';
 import '../../../core/constants/app_colors.dart';
 import '../../../core/utils/error_message.dart';
 import '../../../shared/widgets/app_button.dart';
@@ -1057,11 +1058,7 @@ class _InfoGrid extends StatelessWidget {
   }
 }
 
-String _shortDate(String? value) {
-  final v = (value ?? '').trim();
-  if (v.isEmpty) return '—';
-  return v.length >= 10 ? v.substring(0, 10) : v;
-}
+String _shortDate(String? value) => fmtApiDate(value);
 
 String? _fmtBytes(int? bytes) {
   if (bytes == null) return null;

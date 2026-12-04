@@ -1,3 +1,5 @@
+import '../../../core/utils/api_date.dart';
+
 class AmcContract {
   const AmcContract({
     required this.id,
@@ -19,7 +21,17 @@ class AmcContract {
     required this.serviceDate4,
     required this.serviceDate5,
     required this.serviceDate6,
+    this.serviceDate7,
+    this.serviceDate8,
     required this.pumps,
+    this.plantId,
+    this.plantLocation,
+    this.region,
+    this.contactPerson,
+    this.contactPhone,
+    this.contactEmail,
+    this.nature,
+    this.visitSync,
     this.daysLeft,
     this.poNumber,
     this.plantName,
@@ -51,7 +63,36 @@ class AmcContract {
   final String? serviceDate4;
   final String? serviceDate5;
   final String? serviceDate6;
+  final String? serviceDate7;
+  final String? serviceDate8;
   final List<AmcPump> pumps;
+  final int? plantId;
+  final String? plantLocation;
+  final String? region;
+  final String? contactPerson;
+  final String? contactPhone;
+  final String? contactEmail;
+
+  /// Monthly | Bimonthly | Quarterly | Semester | Annually
+  final String? nature;
+
+  /// Only on create / update responses: what the AMC calendar changed.
+  final VisitSync? visitSync;
+
+  /// `service_date_1` … `service_date_8` as raw API values.
+  List<String?> get rawServiceDates => [
+    serviceDate1,
+    serviceDate2,
+    serviceDate3,
+    serviceDate4,
+    serviceDate5,
+    serviceDate6,
+    serviceDate7,
+    serviceDate8,
+  ];
+
+  /// Planned visit dates 1…8 (null where not set).
+  List<DateTime?> get serviceDays => rawServiceDates.map(apiDate).toList();
   final int? daysLeft; // json: days_left
   final String? poNumber; // json: po_number
   final String? plantName; // json: plant_name
@@ -107,6 +148,22 @@ class AmcContract {
       serviceDate4: json['service_date_4']?.toString(),
       serviceDate5: json['service_date_5']?.toString(),
       serviceDate6: json['service_date_6']?.toString(),
+      serviceDate7: json['service_date_7']?.toString(),
+      serviceDate8: json['service_date_8']?.toString(),
+      plantId: iOrNull(json['plant_id']),
+      plantLocation: _blankToNull(json['plant_location']),
+      region: _blankToNull(json['region']),
+      contactPerson: _blankToNull(json['contact_person']),
+      contactPhone: _blankToNull(json['contact_phone']),
+      contactEmail: _blankToNull(json['contact_email']),
+      nature: _blankToNull(json['nature']),
+      visitSync: json['visit_sync'] is Map
+          ? VisitSync.fromJson(
+              (json['visit_sync'] as Map).map(
+                (k, v) => MapEntry(k.toString(), v),
+              ),
+            )
+          : null,
       pumps: l(json['pumps'])
           .whereType<Map>()
           .map(
@@ -137,18 +194,76 @@ class AmcPump {
     required this.id,
     required this.serialNumber,
     required this.modelNumber,
+    this.serviceDates = const [],
+    this.breakdownDates = const [],
+    this.nextService,
   });
 
-  final String? id;
+  final int? id;
   final String serialNumber;
   final String modelNumber;
 
+  /// Dates this pump was actually serviced, oldest first.
+  final List<DateTime> serviceDates;
+  final List<DateTime> breakdownDates;
+  final DateTime? nextService;
+
   static AmcPump fromJson(Map<String, dynamic> json) {
     String s(Object? v) => v == null ? '' : v.toString();
+    List<DateTime> dates(Object? v) =>
+        v is List ? v.map(apiDate).whereType<DateTime>().toList() : const [];
+    final id = json['id'];
     return AmcPump(
-      id: s(json['id']).isEmpty ? null : s(json['id']),
+      id: id is num ? id.toInt() : int.tryParse(s(id)),
       serialNumber: s(json['serial_number']),
       modelNumber: s(json['model_number']),
+      serviceDates: dates(json['service_dates']),
+      breakdownDates: dates(json['breakdown_dates']),
+      nextService: apiDate(json['next_service']),
     );
+  }
+}
+
+/// `visit_sync` from AMC create / update / sync: what the AMC calendar
+/// did to the Visit Schedule.
+class VisitSync {
+  const VisitSync({
+    this.created = 0,
+    this.updated = 0,
+    this.removed = 0,
+    this.contracts,
+    this.failed = const [],
+  });
+
+  final int created;
+  final int updated;
+  final int removed;
+  final int? contracts;
+  final List<dynamic> failed;
+
+  bool get isEmpty => created == 0 && updated == 0 && removed == 0;
+
+  static VisitSync fromJson(Map<String, dynamic> j) {
+    int i(Object? v) => v is num ? v.toInt() : int.tryParse('${v ?? ''}') ?? 0;
+    return VisitSync(
+      created: i(j['created']),
+      updated: i(j['updated']),
+      removed: i(j['removed']),
+      contracts: j['contracts'] == null ? null : i(j['contracts']),
+      failed: j['failed'] is List ? j['failed'] as List : const [],
+    );
+  }
+
+  /// e.g. "4 visits added to Visit Schedule, 1 moved".
+  String describe() {
+    String n(int c, String one) => '$c ${c == 1 ? one : '${one}s'}';
+    final parts = <String>[
+      if (created > 0) '${n(created, 'visit')} added to Visit Schedule',
+      if (updated > 0) '${n(updated, 'visit')} moved',
+      if (removed > 0) '${n(removed, 'visit')} removed',
+    ];
+    return parts.isEmpty
+        ? 'Visit Schedule already up to date'
+        : parts.join(', ');
   }
 }
